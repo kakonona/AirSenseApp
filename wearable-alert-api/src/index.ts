@@ -524,7 +524,10 @@ async function registerPushToken(request: Request, env: Env) {
   const key = `${uid}/${tokenId}`;
   const now = Date.now();
   const last = recentPushTokens.get(key);
-  if (last !== undefined && now - last < PUSH_TOKEN_REWRITE_MS) {
+  // fresh = APK baru, pendaftaran pertama sesi ini (APK sudah menyaring kiriman ulang
+  // sendiri). Wajib ditulis: token bisa baru saja dihapus saat logout, sementara catatan
+  // memori di instance Worker lain masih menganggapnya tersimpan.
+  if (body.fresh !== true && last !== undefined && now - last < PUSH_TOKEN_REWRITE_MS) {
     return { registered: true };
   }
   recentPushTokens.set(key, now);
@@ -545,6 +548,19 @@ async function registerPushToken(request: Request, env: Env) {
     throw error;
   }
   return { registered: true };
+}
+
+// Logout: HP ini berhenti menerima notifikasi untuk akun tersebut (1 hapus Firestore).
+// Tanpa ini token tetap terdaftar di akun lama, sehingga HP yang sama sebagai tamu
+// menerima notifikasi bertipe "registered" dan kartu tamu tidak ikut ter-update.
+async function unregisterPushToken(request: Request, env: Env) {
+  const uid = await verifyFirebaseToken(request, env.FIREBASE_PROJECT_ID);
+  const body = await readBody(request);
+  const token = requiredToken(body.token);
+  const tokenId = await sha256(token);
+  recentPushTokens.delete(`${uid}/${tokenId}`);
+  await deleteDocument(env, `profile/${uid}/push_tokens/${tokenId}`);
+  return { unregistered: true };
 }
 
 async function createInvitation(request: Request, env: Env) {
@@ -1189,6 +1205,8 @@ export default {
       let result: unknown;
       if (url.pathname === "/registerPushToken") {
         result = await registerPushToken(request, env);
+      } else if (url.pathname === "/unregisterPushToken") {
+        result = await unregisterPushToken(request, env);
       } else if (url.pathname === "/createInvitation") {
         result = await createInvitation(request, env);
       } else if (url.pathname === "/acceptGuestInvitation") {

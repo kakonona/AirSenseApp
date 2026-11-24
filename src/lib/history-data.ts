@@ -16,7 +16,17 @@ export type Option = {
   start?: number;
   end?: number;
 }; // ms, end eksklusif
-export type Series = { labels: string[]; values: number[] };
+export type Series = { labels: string[]; values: number[]; details?: BarDetail[] };
+// Isi popup bar AQI. count = jumlah data di bar itu; record = data aslinya bila hanya satu.
+export type BarDetail = {
+  count: number;
+  from: number; // ms, data pertama di bar
+  to: number; // ms, data terakhir di bar
+  pm25: number | null; // rata-rata bila count > 1
+  pm10: number | null;
+  co: number | null;
+  record: HistoryRecord | null;
+};
 export type Data = {
   aqi: Series;
   hr: Series;
@@ -135,7 +145,6 @@ export function buildOptions(period: Period): Option[] {
 // dirata-rata sendiri, jadi siklus tanpa SpO2/BPM tetap mengisi chart AQI.
 type Key = "aqi" | "spo2" | "bpm";
 const KEYS: Key[] = ["aqi", "spo2", "bpm"];
-type Rec = { t: number; aqi: number | null; spo2: number | null; bpm: number | null };
 export type HistoryRecord = {
   historyId: string;
   timestamp: number;
@@ -145,12 +154,21 @@ export type HistoryRecord = {
   co: number | null;
   spo2: number | null;
   bpm: number | null;
+  // Detail pengujian sinkronisasi (ms). null = tidak tercatat (data lama).
+  receivedAtMs: number | null; // jam HP saat data diterima dari wearable
+  syncedAtMs: number | null; // jam server Firestore saat data masuk (atau jam HP saat terkonfirmasi)
+  syncedBy: "server" | "hp" | null;
+  waiting: boolean; // masih tersimpan di HP, belum terkirim ke Firestore
+  sequence: number | null;
+  source: string | null;
 };
+type Rec = HistoryRecord & { t: number };
 
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
 function toRecord(id: string, x: Record<string, unknown>): HistoryRecord | null {
   if (!(x.timestamp instanceof Timestamp)) return null;
+  const synced = x.synced_at instanceof Timestamp ? x.synced_at.toMillis() : null;
   const r: HistoryRecord = {
     historyId: typeof x.historyId === "string" ? x.historyId : id,
     timestamp: x.timestamp.toMillis(),
@@ -160,6 +178,12 @@ function toRecord(id: string, x: Record<string, unknown>): HistoryRecord | null 
     co: num(x.co),
     spo2: num(x.spo2),
     bpm: num(x.bpm),
+    receivedAtMs: num(x.received_at_ms),
+    syncedAtMs: synced,
+    syncedBy: synced === null ? null : "server",
+    waiting: false,
+    sequence: num(x.sequence),
+    source: typeof x.source === "string" ? x.source : null,
   };
   return r.aqi === null && r.spo2 === null && r.bpm === null ? null : r;
 }
@@ -207,6 +231,17 @@ async function readRecords(uid: string, start?: number, end?: number) {
     const r = toRecord(p.id, p.data);
     if (!r) continue;
     if (ranged && (r.timestamp < start || r.timestamp >= end)) continue;
+    const server = byId.get(p.id);
+    if (server?.syncedAtMs != null) {
+      // jam server lebih tepat daripada jam HP saat konfirmasi
+      r.syncedAtMs = server.syncedAtMs;
+      r.syncedBy = "server";
+    } else if (p.syncedAt !== null) {
+      r.syncedAtMs = p.syncedAt;
+      r.syncedBy = "hp";
+    } else {
+      r.waiting = true;
+    }
     byId.set(p.id, r);
   }
   return [...byId.values()].sort((a, b) => a.timestamp - b.timestamp);
@@ -218,14 +253,20 @@ export function fetchAllHistoryRecords(uid: string): Promise<HistoryRecord[]> {
 
 async function fetchRaw(uid: string, start?: number, end?: number): Promise<Rec[]> {
   const records = await readRecords(uid, start, end);
-  return records.map((r) => ({ t: r.timestamp, aqi: r.aqi, spo2: r.spo2, bpm: r.bpm }));
+  return records.map((r) => ({ ...r, t: r.timestamp }));
 }
 
-type Acc = { label: string; sum: Record<Key, number>; n: Record<Key, number> };
+type Acc = {
+  label: string;
+  sum: Record<Key, number>;
+  n: Record<Key, number>;
+  aqiRecs: Rec[]; // data yang membentuk bar AQI (untuk popup detail)
+};
 const newAcc = (label: string): Acc => ({
   label,
   sum: { aqi: 0, spo2: 0, bpm: 0 },
   n: { aqi: 0, spo2: 0, bpm: 0 },
+  aqiRecs: [],
 });
 function addTo(a: Acc, r: Rec) {
   for (const k of KEYS) {
@@ -234,7 +275,30 @@ function addTo(a: Acc, r: Rec) {
     a.sum[k] += v;
     a.n[k]++;
   }
+  if (r.aqi !== null) a.aqiRecs.push(r);
 }
+
+function average(recs: Rec[], k: "pm25" | "pm10" | "co", digits: number) {
+  const vals = recs.map((r) => r[k]).filter((v): v is number => v !== null);
+  if (vals.length === 0) return null;
+  const f = 10 ** digits;
+  return Math.round((vals.reduce((s, v) => s + v, 0) / vals.length) * f) / f;
+}
+
+function detailOf(a: Acc): BarDetail {
+  const recs = a.aqiRecs;
+  const { t: _t, ...first } = recs[0];
+  return {
+    count: recs.length,
+    from: recs[0].t,
+    to: recs[recs.length - 1].t,
+    pm25: average(recs, "pm25", 1),
+    pm10: average(recs, "pm10", 1),
+    co: average(recs, "co", 2),
+    record: recs.length === 1 ? first : null,
+  };
+}
+
 function toData(accs: Acc[], resolution?: string): Data {
   const series = (k: Key): Series => {
     const used = accs.filter((a) => a.n[k] > 0);
@@ -243,7 +307,12 @@ function toData(accs: Acc[], resolution?: string): Data {
       values: used.map((a) => Math.round(a.sum[k] / a.n[k])),
     };
   };
-  const d: Data = { aqi: series("aqi"), hr: series("bpm"), spo2: series("spo2") };
+  const aqiUsed = accs.filter((a) => a.n.aqi > 0);
+  const d: Data = {
+    aqi: { ...series("aqi"), details: aqiUsed.map(detailOf) },
+    hr: series("bpm"),
+    spo2: series("spo2"),
+  };
   if (resolution !== undefined) d.resolution = resolution;
   return d;
 }

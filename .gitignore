@@ -50,3 +50,9 @@ app-example
 # kunci tanda tangan APK (unduhan dari EAS untuk build lokal)
 credentials.json
 /credentials/
+
+# file asisten AI (hanya di laptop, tidak ikut ke GitHub)
+.claude/
+CLAUDE.md
+AGENTS.md
+Claude outputs/
