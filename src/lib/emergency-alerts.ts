@@ -748,13 +748,26 @@ async function getDevicePushTokenWithRetry() {
 let registeredKey: string | null = null;
 let inflight: { key: string; promise: Promise<void> } | null = null;
 
+let lastSentToken: string | null = null;
+let loggingOut = false;
+
 function sendPushToken(token: string): Promise<void> {
+  // Sedang logout: jangan daftarkan lagi token yang justru sedang dicabut. Ditolak (bukan
+  // dianggap berhasil) supaya bila langsung login lagi, pendaftaran dicoba ulang ~30 dtk.
+  if (loggingOut) return Promise.reject(new Error("Sedang logout"));
   const key = `${auth.currentUser?.uid ?? ""}:${token}`;
   if (key === registeredKey) return Promise.resolve();
   if (inflight?.key === key) return inflight.promise;
-  const promise = alertApiRequest("registerPushToken", { token, platform: Platform.OS })
+  // fresh: Worker wajib menulis (token mungkin baru dihapus saat logout sebelumnya).
+  // Aman dari kiriman berulang karena registeredKey/inflight di atas.
+  const promise = alertApiRequest("registerPushToken", {
+    token,
+    platform: Platform.OS,
+    fresh: true,
+  })
     .then(() => {
       registeredKey = key;
+      lastSentToken = token;
       console.info("[FCM] Device registration completed; token value is not logged.");
     })
     .finally(() => {
@@ -762,6 +775,33 @@ function sendPushToken(token: string): Promise<void> {
     });
   inflight = { key, promise };
   return promise;
+}
+
+// Dipanggil sebelum logout: HP ini berhenti menerima notifikasi untuk akun yang keluar
+// (kalau tidak, HP yang sama sebagai tamu menerima notifikasi bertipe akun dan kartu tamu
+// di halaman awal tidak ter-update). Gagal (mis. offline) tidak menghalangi logout.
+export async function unregisterPushTokenForLogout() {
+  if (Platform.OS === "web" || !auth.currentUser) return;
+  // Satu permintaan per logout, tanpa coba ulang. Token diambil dari ingatan sesi ini bila
+  // ada: getDevicePushToken() memicu event token yang bisa mendaftarkannya lagi.
+  loggingOut = true;
+  try {
+    const token = lastSentToken ?? (await getDevicePushToken());
+    await Promise.race([
+      alertApiRequest("unregisterPushToken", { token }),
+      new Promise((resolve) => setTimeout(resolve, 6_000)),
+    ]);
+  } catch (error) {
+    console.warn("[FCM] Token belum dicabut saat logout:", error);
+  } finally {
+    registeredKey = null;
+    inflight = null;
+    lastSentToken = null;
+    // dibuka lagi setelah event token yang mungkin tertunda lewat (akun sudah keluar)
+    setTimeout(() => {
+      loggingOut = false;
+    }, 3_000);
+  }
 }
 
 async function registerPushTokenOnce() {

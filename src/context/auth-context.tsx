@@ -13,6 +13,7 @@ import {
   type User,
 } from "firebase/auth";
 import { getNativeGoogleIdToken } from "@/lib/google-sign-in";
+import { unregisterPushTokenForLogout } from "@/lib/emergency-alerts";
 import { ref as dbRef, set } from "firebase/database";
 import { setWrite, writeNow } from "@/lib/firestore-rest";
 import { doc, getDoc } from "firebase/firestore";
@@ -200,6 +201,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       },
 
       signOut: async () => {
+        await unregisterPushTokenForLogout();
         await firebaseSignOut(auth);
       },
     }),

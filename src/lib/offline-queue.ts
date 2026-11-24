@@ -27,6 +27,7 @@ export type QueuedWrite = {
   merge: boolean;
   queuedAt: number;
   attempts?: number; // berapa kali ditolak Firestore
+  syncedAt?: number; // jam HP saat Firestore mengonfirmasi tulisan (hanya di memori)
 };
 
 export type SyncState = {
@@ -116,7 +117,11 @@ function decode(value: Encoded): unknown {
   return value;
 }
 
-const toWrite = (item: QueuedWrite) => setWrite(item.path, item.data, item.merge);
+// Riwayat (profile/{uid}/history/{id}) diberi synced_at = jam server Firestore saat data
+// diterima, untuk mengukur jeda sinkronisasi. Bagian dari tulisan yang sama (gratis).
+const isHistory = (path: string[]) => path.length === 4 && path[2] === "history";
+const toWrite = (item: QueuedWrite) =>
+  setWrite(item.path, item.data, item.merge, isHistory(item.path) ? ["synced_at"] : []);
 
 // Satu kali baca dari storage; pemanggil bersamaan memakai array yang sama
 function load(): Promise<QueuedWrite[]> {
@@ -152,7 +157,10 @@ function removeItems(items: QueuedWrite[], sent: QueuedWrite[], delivered = fals
   for (const item of sent) {
     const idx = items.indexOf(item);
     if (idx >= 0) items.splice(idx, 1);
-    if (delivered) recent.push(item);
+    if (delivered) {
+      item.syncedAt = Date.now();
+      recent.push(item);
+    }
   }
   if (recent.length > MAX_RECENT) recent.splice(0, recent.length - MAX_RECENT);
 }
@@ -237,8 +245,13 @@ export function flushQueue(manual = false): Promise<number> {
         // Satu dokumen bermasalah menggagalkan seluruh paket -> kirim satu per satu
         let stop = false;
         for (const item of chunk) {
-          const single = await commitWrites([toWrite(item)], token);
+          let single = await commitWrites([toWrite(item)], token);
           noteAnswer(single);
+          if (!single.ok && single.status === 400 && isHistory(item.path)) {
+            // pengaman: jangan sampai data riwayat terbuang hanya karena synced_at
+            single = await commitWrites([setWrite(item.path, item.data, item.merge)], token);
+            noteAnswer(single);
+          }
           if (single.ok) {
             removeItems(items, [item], true);
             sent++;
@@ -292,6 +305,7 @@ export async function pendingDocs(collectionPath: string[]) {
     .map((q) => ({
       id: q.path[q.path.length - 1],
       data: decode(q.data) as Record<string, unknown>,
+      syncedAt: q.syncedAt ?? null, // null = masih menunggu di HP
     }));
 }
 

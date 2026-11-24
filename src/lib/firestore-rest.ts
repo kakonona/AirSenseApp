@@ -60,10 +60,25 @@ const fieldPath = (name: string) =>
 const docName = (path: string[]) => `${DOCS_ROOT}/${path.join("/")}`;
 
 // setDoc: menimpa seluruh dokumen. merge = hanya field yang dikirim yang ditimpa.
-export function setWrite(path: string[], data: Record<string, unknown>, merge = false): RestWrite {
+// serverTimeFields = field yang diisi jam server Firestore saat tulisan diterapkan
+// (serverTimestamp); ikut dalam tulisan yang sama, tidak menambah kuota.
+export function setWrite(
+  path: string[],
+  data: Record<string, unknown>,
+  merge = false,
+  serverTimeFields: string[] = [],
+): RestWrite {
   return {
     update: { name: docName(path), fields: restFields(data) },
     ...(merge ? { updateMask: { fieldPaths: Object.keys(data).map(fieldPath) } } : {}),
+    ...(serverTimeFields.length > 0
+      ? {
+          updateTransforms: serverTimeFields.map((name) => ({
+            fieldPath: fieldPath(name),
+            setToServerValue: "REQUEST_TIME",
+          })),
+        }
+      : {}),
   };
 }
 

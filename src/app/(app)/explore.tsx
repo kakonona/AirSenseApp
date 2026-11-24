@@ -5,6 +5,7 @@ import { useTabNavigation } from "@/hooks/use-tab-navigation";
 import {
   buildOptions,
   fetchHistory,
+  type BarDetail,
   type Data,
   type Option,
   type Period,
@@ -486,21 +487,159 @@ function PageDots({ pages, active }: { pages: number; active: number }) {
   );
 }
 
+// ── Popup detail bar AQI (untuk pengujian sinkronisasi) ──────────────────────
+const DAY_NAMES = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
+const MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+const p2 = (n: number) => String(n).padStart(2, "0");
+const fmtDate = (ms: number) => {
+  const d = new Date(ms);
+  return `${DAY_NAMES[d.getDay()]}, ${d.getDate()} ${MONTH_SHORT[d.getMonth()]} ${d.getFullYear()}`;
+};
+const fmtTime = (ms: number) => {
+  const d = new Date(ms);
+  return `${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, "0")}`;
+};
+const sameDay = (a: number, b: number) => new Date(a).toDateString() === new Date(b).toDateString();
+const fmtStamp = (ms: number, ref: number) =>
+  sameDay(ms, ref) ? fmtTime(ms) : `${fmtTime(ms)} (${new Date(ms).getDate()} ${MONTH_SHORT[new Date(ms).getMonth()]})`;
+const fmtDelta = (ms: number) => `${ms >= 0 ? "+" : "−"}${(Math.abs(ms) / 1000).toFixed(3)} s`;
+const fmtNum = (v: number | null, unit: string) => (v === null ? "–" : `${v} ${unit}`);
+
+function DetailRow({ label, value, note }: { label: string; value: string; note?: string }) {
+  return (
+    <View style={{ flexDirection: "row", marginTop: 3 }}>
+      <Text style={{ width: 92, fontSize: 11.5, color: "#6b7280" }}>{label}</Text>
+      <Text style={{ flex: 1, fontSize: 11.5, color: "#111827", fontVariant: ["tabular-nums"] }}>
+        {value}
+        {note ? <Text style={{ color: "#6b7280" }}>{`  ${note}`}</Text> : null}
+      </Text>
+    </View>
+  );
+}
+
+function BarPopup({
+  detail,
+  aqi,
+  arrowX,
+  onClose,
+}: {
+  detail: BarDetail;
+  aqi: number;
+  arrowX: number;
+  onClose: () => void;
+}) {
+  const r = detail.record;
+  return (
+    <Animated.View entering={FadeIn.duration(150)} exiting={FadeOut.duration(100)}>
+      <View
+        style={{
+          position: "absolute",
+          top: -5,
+          left: Math.max(14, arrowX - 6),
+          width: 12,
+          height: 12,
+          backgroundColor: "#fff",
+          transform: [{ rotate: "45deg" }],
+          borderLeftWidth: 1,
+          borderTopWidth: 1,
+          borderColor: "#E5E7EB",
+        }}
+      />
+      <Pressable
+        onPress={onClose}
+        accessibilityRole="button"
+        accessibilityHint="Tutup detail"
+        style={{
+          backgroundColor: "#fff",
+          borderRadius: 12,
+          borderWidth: 1,
+          borderColor: "#E5E7EB",
+          paddingHorizontal: 12,
+          paddingVertical: 10,
+        }}
+      >
+        <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 4 }}>
+          <View
+            style={{ width: 10, height: 10, borderRadius: 3, backgroundColor: aqiColor(aqi), marginRight: 6 }}
+          />
+          <Text style={{ flex: 1, fontSize: 12.5, fontWeight: "700", color: "#111827" }}>
+            AQI {aqi} · {fmtDate(detail.from)}
+          </Text>
+          <Text style={{ fontSize: 11, color: "#9ca3af" }}>tutup ✕</Text>
+        </View>
+
+        {r ? (
+          <>
+            <DetailRow label="Diukur" value={fmtTime(r.timestamp)} />
+            <DetailRow
+              label="Diterima HP"
+              value={r.receivedAtMs === null ? "tidak tercatat" : fmtStamp(r.receivedAtMs, r.timestamp)}
+              note={r.receivedAtMs === null ? undefined : fmtDelta(r.receivedAtMs - r.timestamp)}
+            />
+            <DetailRow
+              label="Tersinkron"
+              value={
+                r.waiting
+                  ? "belum (tersimpan di HP)"
+                  : r.syncedAtMs === null
+                    ? "tidak tercatat (data lama)"
+                    : fmtStamp(r.syncedAtMs, r.timestamp)
+              }
+              note={
+                r.syncedAtMs === null || r.waiting
+                  ? undefined
+                  : `${fmtDelta(r.syncedAtMs - (r.receivedAtMs ?? r.timestamp))}${r.syncedBy === "hp" ? " · jam HP" : ""}`
+              }
+            />
+          </>
+        ) : (
+          <>
+            <DetailRow label="Jumlah data" value={`${detail.count} data (rata-rata)`} />
+            <DetailRow label="Pertama" value={fmtStamp(detail.from, detail.from)} />
+            <DetailRow label="Terakhir" value={fmtStamp(detail.to, detail.from)} />
+          </>
+        )}
+
+        <View style={{ height: 1, backgroundColor: "#F3F4F6", marginVertical: 6 }} />
+        <DetailRow label="PM2.5" value={fmtNum(detail.pm25, "µg/m³")} />
+        <DetailRow label="PM10" value={fmtNum(detail.pm10, "µg/m³")} />
+        <DetailRow label="CO" value={fmtNum(detail.co, "ppm")} />
+        {r && (r.sequence !== null || r.source) ? (
+          <Text style={{ fontSize: 10.5, color: "#9ca3af", marginTop: 6 }} selectable>
+            {r.historyId}
+            {r.sequence !== null ? ` · seq ${r.sequence}` : ""}
+            {r.source ? ` · ${r.source}` : ""}
+          </Text>
+        ) : null}
+      </Pressable>
+    </Animated.View>
+  );
+}
+
 function AqiBars({ series, page }: { series: Series; page: number }) {
-  const { labels, values } = series;
+  const { labels, values, details } = series;
   const lastStart = Math.max(0, values.length - page);
   const [start, setStart] = React.useState(lastStart);
+  const [sel, setSel] = React.useState<number | null>(null); // indeks global bar yang dipilih
+  const [rowW, setRowW] = React.useState(0);
   const pages = Math.max(1, Math.ceil(values.length / page));
   const activePage = pages - 1 - Math.ceil((lastStart - start) / page);
   const CHART_H = 110;
   const maxV = Math.max(150, ...values);
 
-  const move = (dir: -1 | 1) =>
+  const move = (dir: -1 | 1) => {
+    setSel(null);
     setStart((s) => Math.min(lastStart, Math.max(0, s + dir * page)));
+  };
+  const selDetail = sel !== null ? details?.[sel] : undefined;
+  const slot = page > 0 ? rowW / page : 0;
+  const arrowX =
+    sel !== null ? Math.min(rowW - 20, (sel - start + 0.5) * slot) : 0;
 
   return (
     <View style={{ paddingHorizontal: 10, paddingTop: 12, paddingBottom: 8 }}>
       <View
+        onLayout={(e) => setRowW(e.nativeEvent.layout.width)}
         style={{
           flexDirection: "row",
           alignItems: "flex-end",
@@ -510,25 +649,38 @@ function AqiBars({ series, page }: { series: Series; page: number }) {
           borderColor: "#111827",
         }}
       >
-        {values.slice(start, start + page).map((v, i) => (
-          <View
-            key={start + i}
-            style={{
-              flex: 1,
-              marginHorizontal: 4,
-              height: (v / maxV) * CHART_H,
-              backgroundColor: aqiColor(v),
-              borderTopLeftRadius: 4,
-              borderTopRightRadius: 4,
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            <Text style={{ fontSize: 13, fontWeight: "700", color: "#374151" }}>
-              {v}
-            </Text>
-          </View>
-        ))}
+        {values.slice(start, start + page).map((v, i) => {
+          const idx = start + i;
+          const picked = idx === sel;
+          return (
+            <Pressable
+              key={idx}
+              disabled={!details?.[idx]}
+              onPress={() => setSel((s) => (s === idx ? null : idx))}
+              accessibilityRole="button"
+              accessibilityLabel={`AQI ${v}, ${labels[idx]}. Ketuk untuk detail`}
+              hitSlop={{ top: CHART_H }}
+              style={{
+                flex: 1,
+                marginHorizontal: 4,
+                height: (v / maxV) * CHART_H,
+                backgroundColor: aqiColor(v),
+                borderTopLeftRadius: 4,
+                borderTopRightRadius: 4,
+                alignItems: "center",
+                justifyContent: "center",
+                borderWidth: picked ? 2 : 0,
+                borderBottomWidth: 0,
+                borderColor: "#111827",
+                opacity: sel === null || picked ? 1 : 0.55,
+              }}
+            >
+              <Text style={{ fontSize: 13, fontWeight: "700", color: "#374151" }}>
+                {v}
+              </Text>
+            </Pressable>
+          );
+        })}
       </View>
       <View style={{ flexDirection: "row", marginTop: 4 }}>
         {labels.slice(start, start + page).map((l, i) => (
@@ -538,13 +690,24 @@ function AqiBars({ series, page }: { series: Series; page: number }) {
               flex: 1,
               textAlign: "center",
               fontSize: 11,
-              color: "#6b7280",
+              color: start + i === sel ? "#111827" : "#6b7280",
+              fontWeight: start + i === sel ? "700" : "400",
             }}
           >
             {l}
           </Text>
         ))}
       </View>
+      {selDetail && sel !== null ? (
+        <View style={{ marginTop: 10 }}>
+          <BarPopup
+            detail={selDetail}
+            aqi={values[sel]}
+            arrowX={arrowX}
+            onClose={() => setSel(null)}
+          />
+        </View>
+      ) : null}
       <View
         style={{
           flexDirection: "row",
