@@ -17,6 +17,7 @@ import {
   subscribeSync,
   type SyncState,
 } from "@/lib/offline-queue";
+import { ms1, perfLog, perfNow } from "@/lib/perf";
 import { useFocusEffect } from "expo-router";
 import { CalendarDays, Check, ChevronDown, RefreshCw } from "lucide-react-native";
 import React from "react";
@@ -997,9 +998,17 @@ export default function HistoryScreen() {
     let cancelled = false;
     if (!loadedOnce.current) setLoading(true); // refresh latar tanpa spinner
     setError("");
+    const loadStart = perfNow();
     fetchHistory(user.uid, period, current)
       .then((d) => {
-        if (!cancelled) setData(d);
+        if (!cancelled) {
+          setData(d);
+          perfLog("history_load", {
+            period,
+            count: d.recordCount ?? null,
+            ms: ms1(perfNow() - loadStart),
+          });
+        }
       })
       .catch((e) => {
         if (cancelled) return;

@@ -47,7 +47,15 @@ struct Record {
   uint32_t tS;                       // uptime (detik) saat diukur
 };
 
+// ESP32 klasik (core 3.x) memakai stack Bluedroid: status subscribe dibaca dari descriptor BLE2902.
+// ESP32-S3 (core 3.x) memakai stack NimBLE: BLE2902 manual TIDAK dipakai (CCCD dibuat otomatis dan
+// getNotifications() pada BLE2902 manual selalu false -> data tidak pernah terkirim). Status
+// subscribe diambil dari callback onSubscribe pada characteristic data.
+#if defined(CONFIG_NIMBLE_ENABLED)
+static volatile bool      subscribed = false;
+#else
 static BLE2902*           cccd    = nullptr;
+#endif
 static BLEServer*         pServer = nullptr;
 static BLECharacteristic* pChar   = nullptr;
 static volatile bool     connected = false;
@@ -55,6 +63,7 @@ static volatile bool     needAdv   = false;
 static volatile uint32_t dropAt    = 0;
 static volatile bool     ackPending = false;
 static volatile uint16_t ackSeq     = 0;
+static volatile int      badWriteLen = -1;   // panjang tulisan ACK yang formatnya salah (-1 = tidak ada)
 static bool              wasConnected = false;
 static bool              bleOn = false;
 
@@ -71,15 +80,31 @@ static uint32_t nowS() { return (uint32_t)(uptimeMs() / 1000ULL); }
 
 class ServerCB : public BLEServerCallbacks {
   void onConnect(BLEServer*) override {
+#if defined(CONFIG_NIMBLE_ENABLED)
+    subscribed = false;                        // status subscribe lama dibuang
+#else
     if (cccd) cccd->setNotifications(false);   // status subscribe lama dibuang
+#endif
     connected = true;
   }
   void onDisconnect(BLEServer*) override {
+#if defined(CONFIG_NIMBLE_ENABLED)
+    subscribed = false;
+#endif
     connected = false;
     dropAt = millis();
     needAdv = true;
   }
 };
+
+#if defined(CONFIG_NIMBLE_ENABLED)
+// NimBLE: aplikasi menulis CCCD (subscribe/unsubscribe) -> bit0 = notify aktif
+class DataCB : public BLECharacteristicCallbacks {
+  void onSubscribe(BLECharacteristic*, ble_gap_conn_desc*, uint16_t subValue) override {
+    subscribed = (subValue & 0x0001) != 0;
+  }
+};
+#endif
 
 // ACK dari aplikasi: [0xA6, seq lo, seq hi]. Diproses di loop (bleTick), bukan di callback.
 class AckCB : public BLECharacteristicCallbacks {
@@ -89,6 +114,8 @@ class AckCB : public BLECharacteristicCallbacks {
     if (v.length() >= 3 && d[0] == ACK_MAGIC) {
       ackSeq = (uint16_t)(d[1] | (d[2] << 8));
       ackPending = true;
+    } else {
+      badWriteLen = (int)v.length();
     }
   }
 };
@@ -155,7 +182,11 @@ static void notifyRecord(const Record& r, uint8_t extraFlags, uint32_t ageS) {
 }
 
 static bool canNotify() {
+#if defined(CONFIG_NIMBLE_ENABLED)
+  return bleOn && connected && subscribed;
+#else
   return bleOn && connected && cccd && cccd->getNotifications();
+#endif
 }
 
 static void backlogRemove(uint16_t s) {
@@ -184,8 +215,12 @@ static void startBle() {
 
   BLEService* svc = pServer->createService(SERVICE_UUID);
   pChar = svc->createCharacteristic(DATA_CHAR_UUID, BLECharacteristic::PROPERTY_NOTIFY);
+#if defined(CONFIG_NIMBLE_ENABLED)
+  pChar->setCallbacks(new DataCB());   // CCCD dibuat otomatis oleh NimBLE
+#else
   cccd = new BLE2902();
   pChar->addDescriptor(cccd);
+#endif
 
   BLECharacteristic* ack = svc->createCharacteristic(
       ACK_CHAR_UUID, BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
@@ -204,8 +239,8 @@ static void startBle() {
 
 void bleStop() {
   if (!bleOn) return;
-  BLEDevice::stopAdvertising();
-  BLEDevice::deinit(true);
+  BLEDevice::stopAdvertising();   // tanpa BLEDevice::deinit(true): deep sleep sudah mematikan radio dan BLE,
+                                  // dan deinit saat koneksi aktif memicu heap corruption
   bleOn = false;
   connected = false;
 }
@@ -224,9 +259,24 @@ void bleTick() {
     Serial.println(connected ? "[BLE] terhubung" : "[BLE] terputus, advertising ulang");
   }
 
+  // Diagnostik: status subscribe notify (frame hanya dikirim bila aplikasi sudah subscribe)
+  static bool wasSub = false;
+  bool sub = canNotify();
+  if (sub != wasSub) {
+    wasSub = sub;
+    Serial.println(sub ? "[BLE] Aplikasi SUBSCRIBE notify" : "[BLE] Subscribe belum aktif / terputus");
+  }
+
+  if (badWriteLen >= 0) {
+    Serial.printf("[BLE] Tulisan ke ACK ditolak (panjang %d, harus >= 3 dan diawali 0xA6)\n", badWriteLen);
+    badWriteLen = -1;
+  }
+
   if (ackPending) {
     ackPending = false;
     uint16_t s = ackSeq;
+    if (finalFrozen) Serial.printf("[BLE] ACK diterima seq %u (final seq %u)\n", s, finalRec.seq);
+    else             Serial.printf("[BLE] ACK diterima seq %u (final belum dibekukan)\n", s);
     if (finalFrozen && !finalAcked && s == finalRec.seq) {
       finalAcked = true;
       Serial.printf("[BLE] Final seq %u di-ACK aplikasi\n", s);

@@ -56,3 +56,12 @@ credentials.json
 CLAUDE.md
 AGENTS.md
 Claude outputs/
+
+# situs download: file hasil publish-apk.ps1 (APK besar tidak masuk git)
+airsense-download/*.apk
+airsense-download/index.html
+airsense-download/icon.png
+airsense-download/.vercel
+
+# aplikasi Playground (hasil build-apk.ps1 -Playground)
+.playground/

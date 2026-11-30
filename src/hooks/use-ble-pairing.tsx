@@ -13,6 +13,7 @@ import {
   startDeviceSession,
 } from "@/lib/device-data";
 import { startLocationWatch, stopLocationWatch } from "@/lib/emergency-alerts";
+import { ms1, perfLog, perfNow } from "@/lib/perf";
 import {
   startBleForegroundService,
   stopBleForegroundService,
@@ -304,19 +305,25 @@ function useBlePairingController(): BlePairingValue {
           const payload = ackPayload(seq);
           try {
             if (ackCharacteristic.isWritableWithoutResponse) {
+              const t0 = perfNow();
               await manager.writeCharacteristicWithoutResponseForDevice(
                 device.id,
                 service.uuid,
                 ackCharacteristic.uuid,
                 payload,
               );
+              // Tanpa balasan dari ESP: hanya durasi antre kirim di HP, BUKAN round-trip
+              perfLog("ble_ack_noresp", { seq, ms: ms1(perfNow() - t0) });
             } else {
+              const t0 = perfNow();
               await manager.writeCharacteristicWithResponseForDevice(
                 device.id,
                 service.uuid,
                 ackCharacteristic.uuid,
                 payload,
               );
+              const rtt = perfNow() - t0;
+              perfLog("ble_rtt", { seq, rtt_ms: ms1(rtt), oneway_ms: ms1(rtt / 2) });
             }
           } catch (ackError) {
             // ESP akan mengirim ulang record ini; app menyaringnya sebagai duplikat

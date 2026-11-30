@@ -1,24 +1,44 @@
 #include <Wire.h>
+#include <esp_system.h>
+#include <esp_sleep.h>
 #include "config.h"
 #include "rtc_state.h"
 #include "display.h"
 #include "co_sensor.h"
 #include "pm_sensor.h"
+
 #include "aqi.h"
 #include "hr_sensor.h"
 #include "battery.h"
 #include "power.h"
 #include "ble.h"
 #include "cycle.h"
+#include "motor.h"
 
 SET_LOOP_TASK_STACK_SIZE(60 * 1024); // Stack loop task 60KB (jangan dihapus)
 
 static unsigned long lastRead = 0, lastMinute = 0, lastPm = 0;
 static bool holdAwake = false;      // serial 'm' = jangan deep sleep (debug); 'q' = lanjutkan
 static bool summaryDone = false;
-static bool finalFrozen = false;    // snapshot final jendela sudah dibekukan
-static bool finalAckLogged = false;
-static unsigned long finalAt = 0;   // saat ACK final diterima
+static bool finalFrozen = false;    // snapshot final jendela sudah dibekukan (dikirim ulang sampai di-ACK aplikasi)
+
+// Mode mati manual (serial '0'): deep sleep tanpa timer. Bangun hanya lewat tombol, lalu menunggu '1'.
+// Bila '1' tidak datang dalam batas ini, kembali deep sleep (0 = tunggu tanpa batas).
+static const unsigned long STANDBY_TIMEOUT_MS = 120UL * 1000UL;
+
+// Getar peringatan: dinilai SEKALI per jendela ukur, dari nilai akhir yang sama dengan frame final BLE.
+static const int AQI_VIB_ABOVE  = 100;   // AQI > 100
+static const int HR_VIB_ABOVE   = 100;   // BPM > 100
+static const int HR_VIB_BELOW   = 60;    // BPM < 60
+static const int SPO2_VIB_BELOW = 95;    // SpO2 < 95 (sudah mencakup < 90)
+static bool vibDone = false;
+
+// true  = setelah pengukuran selesai, tidur menunggu data final BLE (ACK atau batas CYCLE_BLE_WAIT_MS) + getar selesai.
+// false = tidur tepat setelah getar selesai (segera bila tidak ada getar); final yang belum di-ACK masuk backlog RTC.
+static const bool WAIT_BLE_BEFORE_SLEEP = true;
+
+static const unsigned long VIB_PERIOD_MS = 60UL * 1000UL;  // mode kontinu: nilai dinilai ulang tiap interval ini
+static unsigned long lastVibCheck = 0;
 
 // ---------- Helper log ----------
 static void stamp(char* b, size_t n) {
@@ -36,14 +56,30 @@ static void inum(char* b, size_t n, int v) {
   else        snprintf(b, n, "%d", v);
 }
 
-// Pesan di layar hanya bila TFT sudah aktif (boot timer tidak menyalakan layar).
+// Penyebab reset terakhir (untuk melacak boot dingin yang tidak diharapkan).
+static const char* resetName() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON:   return "POWERON";
+    case ESP_RST_EXT:       return "EN/RESET";
+    case ESP_RST_SW:        return "SOFTWARE";
+    case ESP_RST_PANIC:     return "PANIC";
+    case ESP_RST_INT_WDT:   return "INT_WDT";
+    case ESP_RST_TASK_WDT:  return "TASK_WDT";
+    case ESP_RST_WDT:       return "WDT";
+    case ESP_RST_DEEPSLEEP: return "DEEPSLEEP";
+    case ESP_RST_BROWNOUT:  return "BROWNOUT";
+    default:                return "LAIN";
+  }
+}
+
+// Pesan di layar hanya bila TFT sudah aktif.
 static void msg(const char* m, uint16_t col = C_TEXT) {
   if (displayReady()) showMsg(m, col);
 }
 
 // Satu baris per detik, kolom lebar tetap.
 static void logSecond() {
-  char t[12], co[10], rr[8], p25[10], p10[10], a[8], hr[8], ox[8];
+  char t[12], co[10], rr[8], p25[10], p10[10], a[8], hr[8], ox[8], bl[14];
   stamp(t, sizeof t);
   fnum(co, sizeof co, curPpm, 1);
   fnum(rr, sizeof rr, curRatio, 2);
@@ -53,6 +89,8 @@ static void logSecond() {
   else             snprintf(a, sizeof a, "--");
   inum(hr, sizeof hr, heartRate);
   inum(ox, sizeof ox, spo2);
+  if (bleBacklogCount() > 0) snprintf(bl, sizeof bl, "  [BL %u]", (unsigned)bleBacklogCount());
+  else                       bl[0] = 0;
 
   const char* hs = "";
   if (heartRate <= 0) {
@@ -62,10 +100,10 @@ static void logSecond() {
 
   char line[260];
   snprintf(line, sizeof line,
-           "[%s] %-7s %3lus | CO %5s ppm (Rs/R0 %4s) | PM2.5 %5s  PM10 %5s | AQI %4s %-5s %-13s | BAT %4.2fV %3d%% | HR %3s  SpO2 %3s | BLE %-3s%s%s",
+           "[%s] %-7s %3lus | CO %5s ppm (Rs/R0 %4s) | PM2.5 %5s  PM10 %5s | AQI %4s %-5s %-13s | BAT %4.2fV %3d%% | HR %3s  SpO2 %3s | BLE %-3s%s%s%s",
            t, cycleName(), cycleRemainingS(), co, rr, p25, p10, a, domName, labelAQI(aqiMax),
            batV, batPct, hr, ox, bleConnected() ? "ON" : "--",
-           hs, pmObstructed ? "  [PM TERTUTUP]" : "");
+           hs, pmObstructed ? "  [PM TERTUTUP]" : "", bl);
   Serial.println(line);
 }
 
@@ -80,6 +118,25 @@ static void logSummary() {
                 t, c8, count, n25, n10, hFilled, NC_HOURS,
                 aqiPm25, aqiPm10, aqiCo, aqiMax, domName, aqiCategory(aqiMax),
                 aqiPartial ? " [parsial]" : "");
+}
+
+// Nilai tidak valid (belum terukur / tanpa jari) tidak memicu getar.
+static void vibrateIfAbnormal() {
+  bool aqiHi = aqiMax > AQI_VIB_ABOVE;
+  bool coHi  = coAlert();
+  bool hrHi  = heartRate > HR_VIB_ABOVE;
+  bool hrLo  = heartRate > 0 && heartRate < HR_VIB_BELOW;
+  bool spLo  = spo2 > 0 && spo2 < SPO2_VIB_BELOW;
+
+  if (aqiHi || coHi || hrHi || hrLo || spLo) {
+    Serial.printf("[VIB] Getar:%s%s%s%s%s | AQI %d  HR %d  SpO2 %d\n",
+                  aqiHi ? " AQI>100" : "", coHi ? " CO" : "", hrHi ? " BPM>100" : "",
+                  hrLo ? " BPM<60" : "", spLo ? " SpO2<95" : "",
+                  aqiMax, heartRate, spo2);
+    motorBuzz();
+  } else {
+    Serial.printf("[VIB] Normal, tidak getar | AQI %d  HR %d  SpO2 %d\n", aqiMax, heartRate, spo2);
+  }
 }
 
 static void scanI2C() {
@@ -155,16 +212,67 @@ static bool calibrateR0() {
 
 static void enterDeepSleep() {
   logSummary();
-  if (!bleFinalAcked()) Serial.println("[BLE] Batas tunggu habis, final belum di-ACK -> disimpan ke backlog");
-  bleStashFinal();              // record yang belum diterima app dikirim lagi siklus berikutnya
-  Serial.printf("[SLP] Deep sleep %lu s. Tombol (IO%d) membangunkan lebih awal.\n",
-                cycleSleepMs() / 1000UL, WAKE_BTN);
+  bleStashFinal();              // final yang belum di-ACK -> backlog RTC, dikirim lagi saat app terhubung
+  Serial.printf("[SLP] Deep sleep %lu s | backlog %u. Tombol (IO%d) membangunkan lebih awal.\n",
+                cycleSleepMs() / 1000UL, (unsigned)bleBacklogCount(), WAKE_BTN);
+  Serial.println("[SLP] 1 coCommit");        Serial.flush();
+  coCommit(uptimeMs(), true);   // simpan rata-rata CO jendela ini ke RTC
+  Serial.println("[SLP] 2 bleStop");         Serial.flush();
+  bleStop();
+  Serial.println("[SLP] 3 hrPause");         Serial.flush();
+  hrPause();                    // MAX30102 shutdown (LED mati)
+  Serial.println("[SLP] 4 pmShutdown");      Serial.flush();
+  pmShutdown();                 // BMV080 stop + close
+  Serial.println("[SLP] 5 motor+display");   Serial.flush();
+  motorPrepareSleep();          // pin motor LOW + dikunci selama deep sleep
+  displayPrepareSleep();        // layar mati, pin BL dikunci OFF
+  Serial.println("[SLP] 6 rtcDeepSleep");    Serial.flush();
+  rtcDeepSleep(cycleSleepMs()); // tidak kembali; bangun = setup() lagi
+}
+
+// Serial '0': matikan semua sensor, deep sleep tanpa timer.
+static void enterManualOff() {
+  bleStashFinal();              // final yang belum di-ACK -> backlog RTC
+  Serial.println("[OFF] Perintah '0': semua sensor dimatikan, deep sleep tanpa timer.");
+  Serial.printf("[OFF] Tekan tombol (IO%d) untuk bangun, lalu kirim '1' untuk melanjutkan.\n", WAKE_BTN);
   coCommit(uptimeMs(), true);   // simpan rata-rata CO jendela ini ke RTC
   bleStop();
   hrPause();                    // MAX30102 shutdown (LED mati)
   pmShutdown();                 // BMV080 stop + close
+  motorPrepareSleep();          // pin motor LOW + dikunci selama deep sleep
   displayPrepareSleep();        // layar mati, pin BL dikunci OFF
-  rtcDeepSleep(cycleSleepMs()); // tidak kembali; bangun = setup() lagi
+  rtcSetManualOff(true);
+  rtcDeepSleep(0);              // tidak kembali; hanya tombol yang membangunkan
+}
+
+// Dipanggil di setup() setelah bangun dari mode mati manual. Sensor, layar, dan BLE belum disentuh.
+// Kembali hanya bila '1' diterima; setelah itu setup() berjalan seperti bangun karena tombol.
+static void standbyUntilResume() {
+  backlightForceOff();          // BL tetap mati (TFT belum diinisialisasi)
+  pinMode(WAKE_BTN, INPUT_PULLUP);
+  Serial.println("[OFF] Mode mati manual: sensor, layar, dan BLE tidak aktif. Kirim '1' untuk melanjutkan.");
+  unsigned long t0 = millis(), lastMsg = millis();
+  while (true) {
+    while (Serial.available()) {
+      if (Serial.read() == '1') {
+        rtcSetManualOff(false);
+        Serial.println("[OFF] '1' diterima, perangkat dilanjutkan.");
+        return;
+      }
+    }
+    unsigned long now = millis();
+    if (now - lastMsg >= 5000UL) {
+      lastMsg = now;
+      Serial.println("[OFF] Menunggu '1' ...");
+    }
+    if (STANDBY_TIMEOUT_MS && now - t0 >= STANDBY_TIMEOUT_MS) {
+      Serial.println("[OFF] Tidak ada '1', kembali deep sleep. Tekan tombol untuk bangun lagi.");
+      motorPrepareSleep();
+      displayPrepareSleep();    // kunci pin BL & motor OFF lagi selama tidur
+      rtcDeepSleep(0);
+    }
+    delay(20);
+  }
 }
 
 void setup() {
@@ -181,8 +289,12 @@ void setup() {
   Serial.println("=== AIRSENSE V3 ===");
   Serial.printf("[SYS] Boot: %s | uptime %lu s | state RTC %s\n", bootName(boot),
                 (unsigned long)(uptimeMs() / 1000ULL), warmState ? "dipakai" : "baru");
+  Serial.printf("[SYS] Reset: %s | wake cause %d\n", resetName(), (int)esp_sleep_get_wakeup_cause());
+
+  if (rtcManualOff()) standbyUntilResume();   // tidak kembali sebelum '1' diterima
 
   pinMode(WAKE_BTN, INPUT_PULLUP);
+  motorInit();
 
   analogReadResolution(12);
   analogSetPinAttenuation(SENSOR_PIN, ADC_11db);
@@ -191,10 +303,10 @@ void setup() {
   coInit(cold);
   if (cold) pmReset();
 
-  // Boot timer: layar tetap mati (TFT tidak diinisialisasi, BL dijaga OFF). Boot dingin/tombol: layar nyala.
-  bool screenOn = (boot != BOOT_TIMER);
-  if (screenOn) displayBegin();
-  else          backlightForceOff();
+  // [UBAH] Layar menyala di setiap bangun (timer, tombol, boot dingin) dan tetap nyala selama jendela ukur.
+  // Layar baru dimatikan di loop() begitu data final terkirim.
+  bool screenOn = true;
+  displayBegin();
 
   Wire.begin(SDA_PIN, SCL_PIN);
   if (cold) scanI2C();
@@ -234,7 +346,7 @@ void setup() {
   if (cold) {
     Serial.printf("[SYS] Pemanasan %lu menit, lalu siklus: ukur maks %lu s, deep sleep %lu s.\n",
                   WARMUP_MS / 60000UL, CYCLE_MEASURE_MS / 1000UL, CYCLE_SLEEP_MS / 1000UL);
-    Serial.println("[SYS] Perintah: 'c' kalibrasi R0 (udara bersih, setelah pemanasan), 'm' tahan bangun, 'q' lanjut siklus.");
+    Serial.println("[SYS] Perintah: 'c' kalibrasi R0 (udara bersih, setelah pemanasan), 'm' tahan bangun, 'q' lanjut siklus, '0' mati total (bangun: tombol lalu '1').");
   }
 }
 
@@ -249,6 +361,8 @@ void loop() {
     } else if (ch == 'q' || ch == 'Q') {
       holdAwake = false;
       Serial.println("[SYS] Siklus deep sleep dilanjutkan.");
+    } else if (ch == '0') {
+      enterManualOff();          // tidak kembali
     } else if (ch == 'c' || ch == 'C') {
       uint64_t up = uptimeMs();
       if (up < WARMUP_MS) {
@@ -268,8 +382,10 @@ void loop() {
     }
   }
 
-  pollHR();
-  if (now - lastPm >= 100) {
+  // Selama motor berputar: jangan ada lalu lintas I2C (lonjakan arus motor dapat mengganggu bus/sensor).
+  bool motorRun = motorBusy();
+  if (!motorRun) pollHR();
+  if (!motorRun && now - lastPm >= 100) {
     lastPm = now;
     pollPM();
   }
@@ -285,14 +401,20 @@ void loop() {
     coCommit(up, false);
     computeAqi();
     cycleSecond();                // transisi fase dulu, supaya frame di detik penutup sudah bertanda 'final'
-    if (cycleWantsSleep() && !finalFrozen) {
+    if (cycleWantsSleep() && !finalFrozen) {   // jendela selesai: bekukan snapshot final
       finalFrozen = true;
-      bleFreezeFinal();           // hasil jendela dibekukan; dikirim ulang tiap detik sampai app ACK
+      bleFreezeFinal();
+      Serial.println("[BLE] Snapshot final dibekukan, menunggu ACK aplikasi");
     }
-    bleSend();                    // terkirim hanya bila BLE aktif, terhubung, dan aplikasi sudah subscribe
+    bleSend();                    // live / final; terkirim hanya bila BLE aktif, terhubung, dan aplikasi sudah subscribe
     logSecond();
 
     if (cycleWantsSleep() && !summaryDone) { summaryDone = true; logSummary(); }
+    if (cycleWantsSleep() && !vibDone)     { vibDone = true; vibrateIfAbnormal(); }
+    if (ALWAYS_AWAKE && cycleState() == CY_MEASURE && now - lastVibCheck >= VIB_PERIOD_MS) {
+      lastVibCheck = now;
+      vibrateIfAbnormal();
+    }
   }
 
   if (now - lastMinute >= 60000UL) {
@@ -301,21 +423,31 @@ void loop() {
     logSummary();
   }
 
-  bleTick();                      // juga memproses ACK dari aplikasi + kirim backlog
-  if (bleFinalAcked() && !finalAckLogged) {
-    finalAckLogged = true;
-    finalAt = millis();
-  }
+  bleTick();
   handlePower();
+  motorTick();
 
   if (!screenIsOff()) updateDisplay();
 
-  // Deep sleep hanya bila: jendela ukur selesai, layar mati, tidak ada alarm, tidak ditahan.
-  // Plus: final + semua backlog sudah di-ACK aplikasi (+ jeda flush) ATAU batas tunggu BLE habis.
-  bool bleDone = (finalAckLogged && bleBacklogCount() == 0 &&
-                  millis() - finalAt >= CYCLE_BLE_FLUSH_MS) || cycleWaitExpired();
-  if (!holdAwake && cycleWantsSleep() && bleDone && screenIsOff() && !powerAlert()) {
-    enterDeepSleep();
+  // Deep sleep hanya bila: jendela ukur selesai, tidak ditahan, dan getar peringatan (bila ada) sudah selesai.
+  // Plus (bila WAIT_BLE_BEFORE_SLEEP): snapshot final sudah di-ACK aplikasi ATAU batas tunggu BLE habis
+  // (final disimpan ke backlog).
+  bool bleDone = bleFinalAcked() || cycleWaitExpired();
+
+  // Debug: tiap 5 dtk setelah jendela selesai, tampilkan apa yang masih menahan deep sleep.
+  static unsigned long lastWhy = 0;
+  if (cycleWantsSleep() && millis() - lastWhy >= 5000UL) {
+    lastWhy = millis();
+    Serial.printf("[SLP?] hold=%d ack=%d bleDone=%d layarMati=%d alarm=%d motor=%d backlog=%u\n",
+                  holdAwake, bleFinalAcked(), bleDone, screenIsOff(), powerAlert(), motorBusy(),
+                  (unsigned)bleBacklogCount());
+  }
+
+  // Pengukuran selesai: layar langsung mati (tanpa menunggu BLE dan tanpa peduli alarm).
+  // Getar 1 detik (bila ada alert) sudah dipicu di blok vibDone di atas; motorBusy() menahan tidur sampai selesai.
+  if (!ALWAYS_AWAKE && !holdAwake && cycleWantsSleep()) {
+    screenOffNow();
+    if (!motorBusy() && (bleDone || !WAIT_BLE_BEFORE_SLEEP)) enterDeepSleep();
   }
 
   delay(10);

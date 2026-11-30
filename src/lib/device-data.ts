@@ -6,6 +6,7 @@ import {
 import { processReadingAlerts } from "@/lib/emergency-alerts";
 import { enqueueWrite } from "@/lib/offline-queue";
 import { patchLocalDevice, type LocalDevice } from "@/lib/local-device";
+import { ms1, perfLog, perfNow } from "@/lib/perf";
 import { onDisconnect, ref, update } from "firebase/database";
 import { Timestamp } from "firebase/firestore";
 
@@ -318,9 +319,14 @@ export async function ingestReading(uid: string, r: Reading, ack: AckFn) {
   if (r.bpm !== null) local.bpm = r.bpm;
   patchLocalDevice(uid, local);
 
-  void update(ref(rtdb, `device/${uid}`), live).catch((error: unknown) => {
-    console.warn("[live] Gagal memperbarui data terkini (offline?):", error);
-  });
+  const rtdbStart = perfNow();
+  void update(ref(rtdb, `device/${uid}`), live)
+    .then(() => {
+      perfLog("rtdb_write", { seq: r.seq ?? null, ms: ms1(perfNow() - rtdbStart) });
+    })
+    .catch((error: unknown) => {
+      console.warn("[live] Gagal memperbarui data terkini (offline?):", error);
+    });
   return threshold_status;
 }
 

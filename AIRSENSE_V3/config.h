@@ -49,7 +49,7 @@ const uint32_t OFF_AFTER_MS = 45000;
 
 // ====== CO ======
 const float         ALERT_RATIO = 0.6;
-const unsigned long WARMUP_MS   = 5UL * 60UL * 1000UL;   // hanya saat boot dingin; waktu tidur ikut dihitung
+const unsigned long WARMUP_MS   = 1UL *60UL * 1000UL;   // hanya saat boot dingin; waktu tidur ikut dihitung
 const int           CAL_SECONDS = 300;
 const float         CAL_MAX_CV  = 0.03;
 

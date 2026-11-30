@@ -1,6 +1,7 @@
 #include "power.h"
 #include <Arduino.h>
 #include "config.h"
+#include "cycle.h"
 #include "display.h"
 #include "hr_sensor.h"
 #include "aqi.h"
@@ -42,6 +43,15 @@ void wakeScreen() {
   screenState = SCR_ON;
 }
 
+// Layar mati seketika, tanpa menunggu timer. Aman dipanggil berulang.
+void screenOffNow() {
+  if (screenState == SCR_OFF) return;
+  setBacklight(0);
+  gfx->displayOff();
+  hrSleep();
+  screenState = SCR_OFF;
+}
+
 void handlePower() {
   uint32_t now = millis();
 
@@ -51,14 +61,16 @@ void handlePower() {
   lastBtn = btn;
 
   // Perangkat dipakai menempel di tangan: jari tidak menyalakan layar dan tidak menahannya.
-  // Layar hanya dibangunkan tombol atau alarm, supaya siklus bisa masuk deep sleep.
+  // Layar hanya dibangunkan tombol atau alarm.
 
   bool alert = isAlert();
   if (alert && !prevAlert) wakeScreen();
   prevAlert = alert;
   if (alert) lastActivity = now;
 
-  if (!SCREEN_SAVER) return;
+  // Mode siklus: layar menyala penuh selama jendela ukur, dimatikan oleh screenOffNow()
+  // begitu data final terkirim. Timer redup/mati hanya dipakai di mode kontinu.
+  if (!SCREEN_SAVER || !ALWAYS_AWAKE) return;
 
   uint32_t idle = now - lastActivity;
   if (screenState == SCR_ON && idle >= DIM_AFTER_MS) {
@@ -66,9 +78,6 @@ void handlePower() {
     screenState = SCR_DIM;
   }
   if (screenState == SCR_DIM && idle >= OFF_AFTER_MS) {
-    setBacklight(0);
-    gfx->displayOff();
-    hrSleep();
-    screenState = SCR_OFF;
+    screenOffNow();
   }
 }

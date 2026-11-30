@@ -9,6 +9,7 @@ import { addGuestOwner, removeGuestOwner } from "@/lib/guest-mode";
 import type { Reading } from "@/lib/device-data";
 import { parameterThreshold, type AlertParameter } from "@/lib/thresholds";
 import { EMERGENCY_CHANNEL_ID } from "@/lib/app-permissions";
+import { ms1, perfLog, perfNow } from "@/lib/perf";
 
 type Coordinate = { latitude: number; longitude: number };
 type Level = 0 | 1 | 2;
@@ -299,11 +300,12 @@ function alertPayload(alert: PendingAlert, uid: string) {
   return { title, body: `${body}${locationText}`, data };
 }
 
-async function showLocalAlert(alert: PendingAlert, uid: string) {
+// Mengembalikan true bila notifikasi benar-benar dijadwalkan (untuk log PERF saja)
+async function showLocalAlert(alert: PendingAlert, uid: string): Promise<boolean> {
   const permission = await Notifications.getPermissionsAsync();
   if (permission.status !== "granted") {
     console.warn("Local emergency notification skipped: permission not granted.");
-    return;
+    return false;
   }
   const { title, body, data } = alertPayload(alert, uid);
   await Notifications.scheduleNotificationAsync({
@@ -312,6 +314,7 @@ async function showLocalAlert(alert: PendingAlert, uid: string) {
     content: { title, body, sound: "default", data },
     trigger: null,
   });
+  return true;
 }
 
 // Simpan notifikasi ke Firestore: profile/{uid}/notifications/{eventId}
@@ -566,7 +569,9 @@ async function flushPendingAlerts(uid: string, state: AlertState, force = false)
       if (!event.location) event.location = await captureLocation();
       if (auth.currentUser?.uid !== uid) return; // akun berganti saat menunggu lokasi
       try {
+        const sendStart = perfNow();
         await alertApiRequest("reportEmergencyAlert", { ...event, uid });
+        perfLog("fcm_send", { notifId: event.eventId, ms: ms1(perfNow() - sendStart) });
       } catch (error) {
         if (!isPermanentFailure(error)) throw error;
         console.error("Emergency alert dropped (permanent failure):", error);
@@ -589,6 +594,7 @@ async function processReading(uid: string, reading: Reading, timestampMs: number
     AQI: reading.aqi,
   };
   const newAlerts: PendingAlert[] = [];
+  const detectedAt = new Map<string, number>(); // eventId -> perfNow() saat ambang terdeteksi
 
   for (const parameter of ["SpO2", "BPM", "AQI"] as const) {
     const metric = state.metrics[parameter];
@@ -614,15 +620,16 @@ async function processReading(uid: string, reading: Reading, timestampMs: number
     if (level <= metric.notifiedLevel) continue;
 
     metric.notifiedLevel = level;
-    newAlerts.push(
-      createPendingAlert(
-        parameter,
-        value,
-        status === "danger" ? "danger" : "warning",
-        timestampMs,
-        reading.seq ?? null,
-      ),
+    const detected = perfNow();
+    const alert = createPendingAlert(
+      parameter,
+      value,
+      status === "danger" ? "danger" : "warning",
+      timestampMs,
+      reading.seq ?? null,
     );
+    detectedAt.set(alert.eventId, detected);
+    newAlerts.push(alert);
   }
 
   // Lokasi cepat dari cache (pemantauan GPS) supaya notifikasi langsung berisi koordinat
@@ -642,7 +649,16 @@ async function processReading(uid: string, reading: Reading, timestampMs: number
   for (const alert of newAlerts) {
     recordNotification(uid, alert);
     try {
-      await showLocalAlert(alert, uid);
+      if (await showLocalAlert(alert, uid)) {
+        const t0 = detectedAt.get(alert.eventId);
+        if (t0 !== undefined) {
+          perfLog("local_alert", {
+            param: alert.parameter,
+            status: alert.status,
+            ms: ms1(perfNow() - t0),
+          });
+        }
+      }
     } catch (error) {
       console.error(`Could not show local ${alert.parameter} alert:`, error);
     }

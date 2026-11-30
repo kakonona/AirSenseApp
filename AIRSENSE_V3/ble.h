@@ -2,7 +2,7 @@
 #include <Arduino.h>
 
 // ── Protokol BLE v3 (dua arah) ──────────────────────────────────────────────
-// ESP -> app (NOTIFY, 20 byte):
+//  ESP -> app (NOTIFY, 20 byte):
 //   live     : frame tiap detik selama jendela ukur
 //   final    : snapshot hasil jendela (flag bit1), dikirim ulang tiap detik sampai di-ACK
 //   backlog  : hasil jendela lama yang belum di-ACK (flag bit2, + umur detik)

@@ -32,6 +32,7 @@ export type Data = {
   hr: Series;
   spo2: Series;
   resolution?: string; // keterangan granularitas yang dipakai (mis. "per bulan")
+  recordCount?: number; // jumlah data mentah yang dimuat (untuk log [PERF] history_load)
 };
 
 const DAY = 86400000;
@@ -407,9 +408,25 @@ export async function fetchHistory(
   period: Period,
   o: Option,
 ): Promise<Data> {
+  let count = 0;
+  const raw = async (start?: number, end?: number) => {
+    const recs = await fetchRaw(uid, start, end);
+    count = recs.length;
+    return recs;
+  };
+  const d = await buildHistory(raw, period, o);
+  d.recordCount = count;
+  return d;
+}
+
+async function buildHistory(
+  fetchRange: (start?: number, end?: number) => Promise<Rec[]>,
+  period: Period,
+  o: Option,
+): Promise<Data> {
   if (period === "Semua") {
     // tahun -> bulan -> hari -> jam -> per siklus, sesuai rentang data yang ada
-    return adaptive(await fetchRaw(uid), true, true);
+    return adaptive(await fetchRange(), true, true);
   }
 
   const { start, end } = o;
@@ -419,8 +436,7 @@ export async function fetchHistory(
 
   if (period === "Tahun") {
     const y = new Date(start).getFullYear();
-    const recs = await fetchRaw(
-      uid,
+    const recs = await fetchRange(
       new Date(y, 0, 1).getTime(),
       new Date(y + 1, 0, 1).getTime(),
     );
@@ -428,7 +444,7 @@ export async function fetchHistory(
     return adaptive(recs, false, false);
   }
 
-  const recs = await fetchRaw(uid, start, end);
+  const recs = await fetchRange(start, end);
   if (period === "Hari") {
     // 1 titik per siklus ukur, label = jam.menit data diterima
     return toData(
