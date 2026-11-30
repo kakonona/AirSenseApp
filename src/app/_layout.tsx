@@ -22,6 +22,9 @@ import {
   useRouter,
 } from "expo-router";
 import { collectPresentedGuestAlerts, recordGuestAlert } from "@/lib/guest-mode";
+import { ms1, perfLog } from "@/lib/perf";
+import { IS_PLAYGROUND } from "@/lib/variant";
+import PlaygroundHome from "@/playground/playground-home";
 import {
   ActivityIndicator,
   Alert,
@@ -65,7 +68,21 @@ function RootNavigator() {
   React.useEffect(() => {
     void collectPresentedGuestAlerts();
     const received = Notifications.addNotificationReceivedListener((n) => {
-      void recordGuestAlert(n.request.content.data);
+      const data = n.request.content.data;
+      // [PERF] hanya push FCM untuk kontak darurat (notifikasi lokal pemilik = "owner")
+      if (
+        data &&
+        data.url === "/emergency-alert" &&
+        data.recipientType !== "owner" &&
+        Number.isFinite(Number(data.timestampMs))
+      ) {
+        perfLog("fcm_recv", {
+          notifId: String(data.notifId ?? ""),
+          param: String(data.parameter ?? ""),
+          delay_ms: ms1(Date.now() - Number(data.timestampMs)),
+        });
+      }
+      void recordGuestAlert(data);
     });
     const appState = AppState.addEventListener("change", (next) => {
       if (next === "active") void collectPresentedGuestAlerts();
@@ -136,7 +153,7 @@ export default function RootLayout() {
   const colorScheme = useColorScheme();
 
   React.useEffect(() => {
-    if (!fontsLoaded) return;
+    if (!fontsLoaded || IS_PLAYGROUND) return;
     void requestInitialAlertPermissions().catch((error: unknown) => {
       console.error("Could not request AirSense alert permissions:", error);
       Alert.alert(
@@ -162,6 +179,15 @@ export default function RootLayout() {
       >
         <ActivityIndicator color="#6B9E7E" />
       </View>
+    );
+  }
+
+  // Varian Playground: hanya Home yang nilainya diatur manual (tanpa login/Firebase/BLE)
+  if (IS_PLAYGROUND) {
+    return (
+      <SafeAreaLayout>
+        <PlaygroundHome />
+      </SafeAreaLayout>
     );
   }
 

@@ -5,8 +5,12 @@
 #            -Clean      hapus salinan build dan mulai dari nol (lama, seperti build pertama)
 #            -Emulator   sertakan juga kode x86_64 agar jalan mulus di emulator Android Studio
 #                        (APK lebih besar; tetap bisa dipasang di HP biasa)
+#            -NoPublish  jangan unggah APK ke situs download Vercel setelah build
+#            -Playground buat aplikasi "AirSense Playground" (Home dengan nilai yang diatur manual,
+#                        tanpa login/Firebase/BLE). Hasil: .playground\AirSense-Playground.apk
+#                        (folder tersembunyi, tidak diunggah, tidak masuk git)
 #
-# Hasil:     dist\AirSense.apk
+# Hasil:     dist\AirSense.apk, lalu otomatis diunggah ke situs download (publish-apk.ps1)
 #
 # Kenapa disalin dulu: folder project ini berspasi dan path-nya panjang, sehingga build
 # native Android gagal (batas 260 karakter Windows). Skrip menyalin project ke C:\asb
@@ -21,12 +25,16 @@
 param(
   [switch]$Prebuild,
   [switch]$Clean,
-  [switch]$Emulator
+  [switch]$Emulator,
+  [switch]$NoPublish,
+  [switch]$Playground
 )
 $ErrorActionPreference = "Stop"
 
 $project = Split-Path -Parent $MyInvocation.MyCommand.Path
-$build = "C:\asb"
+# Playground memakai salinan build sendiri: nama paket Android-nya berbeda
+$build = if ($Playground) { "C:\asb-pg" } else { "C:\asb" }
+if ($Playground) { $env:AIRSENSE_VARIANT = "playground" } else { Remove-Item Env:AIRSENSE_VARIANT -ErrorAction SilentlyContinue }
 
 $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
 $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
@@ -44,7 +52,7 @@ if ($Clean -and (Test-Path $build)) {
 
 # 1. Salin sumber (cermin persis, kecuali folder yang tidak dibutuhkan untuk merakit APK)
 Step "Menyalin project ke $build"
-$skipDirs = @("node_modules", "android", "ios", ".git", ".expo", "dist", "Claude outputs",
+$skipDirs = @("node_modules", "android", "ios", ".git", ".expo", "dist", "Claude outputs", "airsense-download", ".playground",
   "wearable-alert-api", "vercel-proxy", "functions", "credentials") | ForEach-Object { "$project\$_" }
 robocopy $project $build /MIR /XD @skipDirs /XF credentials.json *.apk /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "Gagal menyalin project (robocopy $LASTEXITCODE)" }
@@ -57,6 +65,7 @@ if ($LASTEXITCODE -ge 8) { throw "Gagal menyalin node_modules (robocopy $LASTEXI
 $nativeInputs = @("$project\app.json", "$project\app.config.js", "$project\package.json", "$project\google-services.json")
 $nativeInputs += Get-ChildItem "$project\plugins" -File -Recurse -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
 $hash = ($nativeInputs | Where-Object { Test-Path $_ } | ForEach-Object { (Get-FileHash $_ -Algorithm SHA1).Hash }) -join ""
+$hash += "|$env:AIRSENSE_VARIANT"
 $hashFile = "$build\.prebuild-hash"
 $oldHash = if (Test-Path $hashFile) { Get-Content -Raw $hashFile } else { "" }
 Set-Location $build
@@ -120,8 +129,30 @@ if ($LASTEXITCODE -ne 0) { Set-Location $project; throw "Build gagal (lihat pesa
 
 $apk = "$build\android\app\build\outputs\apk\release\app-release.apk"
 if (-not (Test-Path $apk)) { Set-Location $project; throw "APK tidak ditemukan di $apk" }
+
+if ($Playground) {
+  # Folder tersembunyi, tidak diunggah ke situs download, tidak masuk git
+  $pgDir = "$project\.playground"
+  New-Item -ItemType Directory -Force $pgDir | Out-Null
+  (Get-Item $pgDir -Force).Attributes = "Directory, Hidden"
+  Copy-Item $apk "$pgDir\AirSense-Playground.apk" -Force
+  Set-Location $project
+  Write-Host ""
+  Write-Host "SELESAI (Playground): $pgDir\AirSense-Playground.apk" -ForegroundColor Green
+  return
+}
 New-Item -ItemType Directory -Force "$project\dist" | Out-Null
 Copy-Item $apk "$project\dist\AirSense.apk" -Force
 Set-Location $project
 Write-Host ""
 Write-Host "SELESAI: $project\dist\AirSense.apk" -ForegroundColor Green
+
+# 6. Unggah ke situs download (Vercel). Gagal unggah tidak membatalkan build: APK tetap ada di dist.
+if (-not $NoPublish) {
+  try {
+    & (Join-Path $project "publish-apk.ps1")
+  } catch {
+    Write-Host "PERINGATAN: APK belum terunggah ke situs download: $_" -ForegroundColor Yellow
+    Write-Host "   Ulangi nanti dengan:  powershell -ExecutionPolicy Bypass -File .\publish-apk.ps1" -ForegroundColor Yellow
+  }
+}

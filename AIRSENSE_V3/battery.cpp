@@ -3,8 +3,10 @@
 
 #define DIVIDER_RATIO 2.0f
 #define NUM_SAMPLES   16
-static const float vTable[] = {3.00, 3.30, 3.50, 3.60, 3.70, 3.75, 3.80, 3.90, 4.00, 4.10, 4.20};
-static const int   pTable[] = {0,    5,    10,   20,   35,   50,   60,   75,   88,   95,   100};
+
+// 0% di 3.30 V, 100% di 4.10 V (tegangan penuh terukur 4.122 V, margin ~20 mV).
+static const float vTable[] = {3.30, 3.50, 3.60, 3.70, 3.75, 3.80, 3.90, 4.00, 4.06, 4.10};
+static const int   pTable[] = {0,    10,   20,   35,   50,   60,   75,   88,   96,   100};
 static const int   TABLE_SIZE = sizeof(vTable) / sizeof(vTable[0]);
 
 float batV = NAN;
@@ -25,7 +27,7 @@ static int batteryPercent(float v) {
   for (int i = 0; i < TABLE_SIZE - 1; i++) {
     if (v <= vTable[i + 1]) {
       float r = (v - vTable[i]) / (vTable[i + 1] - vTable[i]);
-      return pTable[i] + r * (pTable[i + 1] - pTable[i]);
+      return (int)lroundf(pTable[i] + r * (pTable[i + 1] - pTable[i]));
     }
   }
   return 100;

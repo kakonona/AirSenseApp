@@ -10,6 +10,7 @@ static RTC_DATA_ATTR uint32_t magic        = 0;
 static RTC_DATA_ATTR uint64_t baseMs       = 0;   // waktu terkumpul sebelum boot ini
 static RTC_DATA_ATTR int64_t  sleepStartUs = 0;   // gettimeofday saat mulai tidur
 static RTC_DATA_ATTR uint32_t sleepReqMs   = 0;   // lama tidur yang diminta (cadangan)
+static RTC_DATA_ATTR uint8_t  manualOffFlag = 0;  // 1 = mati manual (serial '0'), menunggu tombol lalu '1'
 
 static BootKind kind = BOOT_COLD;
 
@@ -29,6 +30,7 @@ bool rtcInit() {
     baseMs = 0;
     sleepStartUs = 0;
     sleepReqMs = 0;
+    manualOffFlag = 0;
     kind = BOOT_COLD;
     return false;
   }
@@ -46,6 +48,9 @@ bool rtcInit() {
 }
 
 BootKind bootKind() { return kind; }
+
+bool rtcManualOff() { return manualOffFlag != 0; }
+void rtcSetManualOff(bool on) { manualOffFlag = on ? 1 : 0; }
 
 const char* bootName(BootKind k) {
   switch (k) {
@@ -66,7 +71,7 @@ void rtcDeepSleep(uint32_t sleepMs) {
   sleepStartUs = nowUs();
   sleepReqMs = sleepMs;
 
-  esp_sleep_enable_timer_wakeup((uint64_t)sleepMs * 1000ULL);
+  if (sleepMs > 0) esp_sleep_enable_timer_wakeup((uint64_t)sleepMs * 1000ULL);   // 0 = hanya tombol
 
   rtc_gpio_init((gpio_num_t)WAKE_BTN);
   rtc_gpio_set_direction((gpio_num_t)WAKE_BTN, RTC_GPIO_MODE_INPUT_ONLY);

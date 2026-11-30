@@ -70,7 +70,8 @@ void cycleBegin() {
     Serial.printf("[CYC] Pemanasan %lu s lagi\n", cycleRemainingS());
   } else {
     state = CY_MEASURE;
-    Serial.printf("[CYC] Jendela ukur (maks %lu s)\n", CYCLE_MEASURE_MS / 1000UL);
+    if (ALWAYS_AWAKE) Serial.println("[CYC] Mode kontinu: pengukuran terus-menerus, tanpa deep sleep");
+    else Serial.printf("[CYC] Jendela ukur (maks %lu s)\n", CYCLE_MEASURE_MS / 1000UL);
   }
 }
 
@@ -87,6 +88,7 @@ void cycleSecond() {
     return;
   }
 
+  if (ALWAYS_AWAKE) return;    // jendela tidak pernah selesai -> tidak pernah deep sleep
   if (windowDone) return;
   unsigned long el = millis() - t0;
 

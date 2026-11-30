@@ -1,6 +1,12 @@
 #pragma once
 #include <Arduino.h>
 
+// ====== MODE KONTINU ======
+// true  = TIDAK PERNAH deep sleep otomatis. Setelah pemanasan, sensor + BLE aktif terus dan frame live
+//         dikirim tiap detik ke aplikasi. (Perintah serial '0' tetap bisa mematikan perangkat manual.)
+// false = siklus lama: ukur maks 30 dtk, lalu deep sleep 120 dtk.
+const bool ALWAYS_AWAKE = false;
+
 // ====== SIKLUS PENGUKURAN (deep sleep) ======
 // 1 bangun = 1 jendela ukur. Selesai jendela + layar mati + tidak ada alarm -> deep sleep.
 const unsigned long CYCLE_MEASURE_MS = 30UL * 1000UL;    // batas maksimum 1 jendela ukur
@@ -17,7 +23,7 @@ const unsigned long CYCLE_NOFINGER_CHECK_MS  = 3000UL;   // saat jari dicek
 const unsigned long CYCLE_NOFINGER_AWAKE_MS  = 5000UL;   // tanpa jari: batas total bangun (termasuk tunggu BLE)
 
 // Setelah jendela selesai, ESP menunggu frame final terkirim ke aplikasi (terhubung + subscribe).
-const unsigned long CYCLE_BLE_WAIT_MS  = 20000UL;  // batas tunggu app reconnect; lewat ini tidur tanpa kirim
+const unsigned long CYCLE_BLE_WAIT_MS  = 10000UL;  // batas tunggu; lewat ini tidur tanpa kirim
 const unsigned long CYCLE_BLE_FLUSH_MS = 300UL;    // jeda setelah frame final agar radio selesai mengirim
 
 enum CycleState { CY_WARMUP, CY_MEASURE };
