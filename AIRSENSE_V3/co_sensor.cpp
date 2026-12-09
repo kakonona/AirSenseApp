@@ -13,19 +13,18 @@ static const float N         = 0.33;
 
 static Preferences prefs;
 
-// ---- Ring sampel bertanda waktu di RTC memory (bertahan lewat deep sleep) ----
-// 1 sampel per ~150 dtk (dan 1 saat akan tidur). 256 slot > 8 jam / 150 dtk = 192.
+// Ring sampel CO di RTC: 1 sampel per ~150 s, 256 slot cukup untuk 8 jam.
 #define CO_SLOTS 256
 static const uint32_t CO_COMMIT_PERIOD_MS = 150000UL;
 static const uint64_t CO_WINDOW_MS        = 8ULL * 3600ULL * 1000ULL;
 
 static RTC_DATA_ATTR float    ringV[CO_SLOTS];   // ppm
 static RTC_DATA_ATTR uint32_t ringT[CO_SLOTS];   // uptime (detik)
-static RTC_DATA_ATTR uint16_t ringHead = 0;      // slot berikutnya yang ditulis
+static RTC_DATA_ATTR uint16_t ringHead = 0;
 static RTC_DATA_ATTR uint16_t ringN    = 0;
 int count = 0;
 
-// Akumulator sejak commit terakhir (RAM, di-commit paksa sebelum tidur)
+// akumulator sejak commit terakhir
 static double   accSum = 0;
 static int      accN   = 0;
 static uint64_t lastCommitMs = 0;

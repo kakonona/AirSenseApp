@@ -19,7 +19,7 @@ void powerInit(bool screenOn) {
 void powerTouch()  { lastActivity = millis(); }
 bool screenIsOff() { return screenState == SCR_OFF; }
 
-// HR/SpO2 sengaja tidak ikut: perangkat dipakai menempel di tangan.
+// HR/SpO2 tidak ikut: alat menempel di tangan
 static bool isAlert() {
   return aqiMax > 150 || coAlert();
 }
@@ -31,7 +31,7 @@ void wakeScreen() {
 
   if (screenState == SCR_OFF) {
     if (!displayReady()) {
-      displayBegin();               // boot timer: TFT belum pernah diinisialisasi (BL ikut menyala)
+      displayBegin();
     } else {
       gfx->displayOn();
       delay(120);
@@ -43,7 +43,6 @@ void wakeScreen() {
   screenState = SCR_ON;
 }
 
-// Layar mati seketika, tanpa menunggu timer. Aman dipanggil berulang.
 void screenOffNow() {
   if (screenState == SCR_OFF) return;
   setBacklight(0);
@@ -60,16 +59,14 @@ void handlePower() {
   if (lastBtn == HIGH && btn == LOW) wakeScreen();
   lastBtn = btn;
 
-  // Perangkat dipakai menempel di tangan: jari tidak menyalakan layar dan tidak menahannya.
-  // Layar hanya dibangunkan tombol atau alarm.
+  // Layar hanya dibangunkan tombol atau alarm, bukan jari.
 
   bool alert = isAlert();
   if (alert && !prevAlert) wakeScreen();
   prevAlert = alert;
   if (alert) lastActivity = now;
 
-  // Mode siklus: layar menyala penuh selama jendela ukur, dimatikan oleh screenOffNow()
-  // begitu data final terkirim. Timer redup/mati hanya dipakai di mode kontinu.
+  // Timer redup/mati hanya untuk mode kontinu.
   if (!SCREEN_SAVER || !ALWAYS_AWAKE) return;
 
   uint32_t idle = now - lastActivity;

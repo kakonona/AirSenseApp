@@ -8,8 +8,8 @@
 static CycleState    state      = CY_WARMUP;
 static bool          windowDone = false;
 static bool          noFinger   = false;
-static unsigned long t0         = 0;      // millis() awal jendela (jendela = waktu bangun saja)
-static unsigned long waitUntil  = 0;      // batas tunggu BLE (millis())
+static unsigned long t0         = 0;      // millis() awal jendela
+static unsigned long waitUntil  = 0;
 
 CycleState cycleState()      { return state; }
 bool       cycleWantsSleep() { return state == CY_MEASURE && windowDone; }
@@ -21,7 +21,7 @@ const char* cycleName() {
   return "UKUR";
 }
 
-// Tanpa jari: total siklus tetap 30 + 120 dtk (sisa jendela ikut ditidurkan).
+// tanpa jari: total siklus tetap 30 + 120 s
 uint32_t cycleSleepMs() {
   if (!noFinger) return CYCLE_SLEEP_MS;
   unsigned long el = millis() - t0;
@@ -36,7 +36,7 @@ unsigned long cycleRemainingS() {
   }
   if (windowDone) {
     long left = (long)(waitUntil - millis());
-    return left > 0 ? (unsigned long)left / 1000UL : 0;   // sisa tunggu BLE
+    return left > 0 ? (unsigned long)left / 1000UL : 0;
   }
   unsigned long el = millis() - t0;
   return (el < CYCLE_MEASURE_MS) ? (CYCLE_MEASURE_MS - el) / 1000UL : 0;
@@ -52,7 +52,6 @@ static bool measurementDone() {
   return true;
 }
 
-// Jendela selesai: mulai menunggu frame final terkirim lewat BLE (dibatasi waktu).
 static void finishWindow(bool nf) {
   windowDone = true;
   noFinger = nf;
@@ -88,11 +87,11 @@ void cycleSecond() {
     return;
   }
 
-  if (ALWAYS_AWAKE) return;    // jendela tidak pernah selesai -> tidak pernah deep sleep
+  if (ALWAYS_AWAKE) return;
   if (windowDone) return;
   unsigned long el = millis() - t0;
 
-  // Tanpa jari pada detik ke-CHECK: selesai, kirim data terukur, lalu tidur (maks AWAKE total).
+  // tanpa jari: kirim yang sudah terukur, lalu tidur
   if (CYCLE_SLEEP_IF_NO_FINGER && !fingerPresent && el >= CYCLE_NOFINGER_CHECK_MS) {
     finishWindow(true);
     Serial.printf("[CYC] Tanpa jari pada %lu s -> kirim data terukur, tidur paling lambat di %lu s\n",

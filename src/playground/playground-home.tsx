@@ -1,12 +1,11 @@
-// AirSense Playground: Home yang sama dengan aplikasi utama, tetapi semua nilainya diatur
-// manual lewat tombol profil (pojok kiri atas). Data hanya disimpan di HP (AsyncStorage);
-// tidak ada login, Firebase, maupun BLE.
+// Playground: Home dengan nilai yang diatur manual, disimpan di HP saja.
 import { AirQualityScore } from "@/components/air-quality-score";
 import { MetricCard } from "@/components/metric-card";
 import BottomNavbar from "@/components/navbar";
 import { RecommendationCard } from "@/components/recommendation-card";
 import { ScreenBackground } from "@/components/screen-background";
 import { getRecommendations, getStatus } from "@/data/mock-air-quality";
+import { validOrNull } from "@/lib/sensor-validity";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Feather } from "@expo/vector-icons";
 import { StatusBar } from "expo-status-bar";
@@ -98,7 +97,12 @@ function usePlaygroundState() {
   React.useEffect(() => {
     void AsyncStorage.getItem(STORAGE_KEY)
       .then((raw) => {
-        if (raw) setState({ ...DEFAULT_STATE, ...(JSON.parse(raw) as Partial<PlaygroundState>) });
+        if (!raw) return;
+        // NaN (isian bukan angka) tersimpan sebagai null -> pakai nilai bawaan
+        const saved = Object.fromEntries(
+          Object.entries(JSON.parse(raw) as Partial<PlaygroundState>).filter(([, v]) => v !== null),
+        );
+        setState({ ...DEFAULT_STATE, ...saved });
       })
       .catch(() => {})
       .finally(() => setLoaded(true));
@@ -112,26 +116,23 @@ function usePlaygroundState() {
   return [state, setState] as const;
 }
 
-// ── Kolom isian ──────────────────────────────────────────────────────────────
 function NumberField({
   label,
   unit,
   value,
   onChange,
-  decimal = false,
 }: {
   label: string;
   unit?: string;
   value: number;
   onChange: (v: number) => void;
-  decimal?: boolean;
 }) {
   const [text, setText] = React.useState(String(value));
   const [shown, setShown] = React.useState(value);
-  if (shown !== value) {
-    // nilai berubah dari luar (preset / acak) -> tampilkan ulang, kecuali sama dengan ketikan
+  if (!Object.is(shown, value)) {
+    // nilai berubah dari luar: tampilkan ulang
     setShown(value);
-    if (Number(text.replace(",", ".")) !== value) setText(String(value));
+    if (!Object.is(Number(text.replace(",", ".")), value)) setText(String(value));
   }
   return (
     <View style={{ flex: 1, minWidth: "45%" }}>
@@ -141,11 +142,10 @@ function NumberField({
       </Text>
       <TextInput
         value={text}
-        keyboardType={decimal ? "decimal-pad" : "number-pad"}
+        // keyboard teks agar input seperti 9a10 bisa diuji
         onChangeText={(t) => {
           setText(t);
-          const n = Number(t.replace(",", "."));
-          onChange(Number.isFinite(n) ? n : 0);
+          onChange(Number(t.replace(",", ".")));
         }}
         style={{
           borderWidth: 1,
@@ -304,9 +304,9 @@ function SettingsSheet({
             <SectionTitle>Kualitas udara</SectionTitle>
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
               <NumberField label="AQI" value={state.aqi} onChange={(aqi) => onChange({ aqi })} />
-              <NumberField label="PM2.5" unit="µg/m³" decimal value={state.pm25} onChange={(pm25) => onChange({ pm25 })} />
-              <NumberField label="PM10" unit="µg/m³" decimal value={state.pm10} onChange={(pm10) => onChange({ pm10 })} />
-              <NumberField label="CO" unit="ppm" decimal value={state.co} onChange={(co) => onChange({ co })} />
+              <NumberField label="PM2.5" unit="µg/m³" value={state.pm25} onChange={(pm25) => onChange({ pm25 })} />
+              <NumberField label="PM10" unit="µg/m³" value={state.pm10} onChange={(pm10) => onChange({ pm10 })} />
+              <NumberField label="CO" unit="ppm" value={state.co} onChange={(co) => onChange({ co })} />
             </View>
 
             <SectionTitle>Kesehatan</SectionTitle>
@@ -335,7 +335,6 @@ function SettingsSheet({
   );
 }
 
-// ── Home ─────────────────────────────────────────────────────────────────────
 export default function PlaygroundHome() {
   const [s, setS] = usePlaygroundState();
   const [settingsOpen, setSettingsOpen] = React.useState(false);
@@ -347,13 +346,13 @@ export default function PlaygroundHome() {
 
   const name = s.name.trim() || "Pengguna";
   const status = getStatus(s.aqi);
-  const recommendations = getRecommendations(status, s.aqi);
+  const recommendations =
+    validOrNull("AQI", s.aqi) === null ? [] : getRecommendations(status, s.aqi);
   const bpmHistory = React.useMemo(() => bpmSeries(s.bpm, s.bpmSpread), [s.bpm, s.bpmSpread]);
 
   return (
     <ScreenBackground>
-      {/* Status bar HP (jam, notifikasi, sinyal, baterai) disembunyikan selama app terbuka.
-          Swipe dari atas memunculkannya sebentar. */}
+      {/* status bar disembunyikan; swipe dari atas untuk memunculkan */}
       <StatusBar hidden />
       <SafeAreaView style={{ flex: 1 }} edges={["top", "left", "right"]}>
         <ScrollView
@@ -361,7 +360,6 @@ export default function PlaygroundHome() {
           contentContainerStyle={{ paddingBottom: 100 }}
           showsVerticalScrollIndicator={false}
         >
-          {/* Header: avatar = tombol pengaturan */}
           <View
             style={{
               paddingHorizontal: 16,
@@ -547,7 +545,7 @@ export default function PlaygroundHome() {
           )}
         </ScrollView>
 
-        {/* Navbar hanya tampilan; Playground cuma punya halaman Home */}
+        {/* navbar hanya tampilan */}
         <BottomNavbar activeTab="home" onTabPress={() => {}} />
         <SettingsSheet
           visible={settingsOpen}

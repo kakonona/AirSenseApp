@@ -1,3 +1,4 @@
+import { validOrNull } from "@/lib/sensor-validity";
 import { db } from "@/lib/firebase";
 import { pendingDocs } from "@/lib/offline-queue";
 import {
@@ -17,7 +18,7 @@ export type Option = {
   end?: number;
 }; // ms, end eksklusif
 export type Series = { labels: string[]; values: number[]; details?: BarDetail[] };
-// Isi popup bar AQI. count = jumlah data di bar itu; record = data aslinya bila hanya satu.
+// isi popup bar AQI
 export type BarDetail = {
   count: number;
   from: number; // ms, data pertama di bar
@@ -31,8 +32,8 @@ export type Data = {
   aqi: Series;
   hr: Series;
   spo2: Series;
-  resolution?: string; // keterangan granularitas yang dipakai (mis. "per bulan")
-  recordCount?: number; // jumlah data mentah yang dimuat (untuk log [PERF] history_load)
+  resolution?: string;
+  recordCount?: number;
 };
 
 const DAY = 86400000;
@@ -81,7 +82,6 @@ function emptyData(): Data {
   return { aqi: emptySeries, hr: emptySeries, spo2: emptySeries };
 }
 
-// ── Pilihan dropdown (murni kalender, tidak baca database) ───────────────────
 export function buildOptions(period: Period): Option[] {
   const now = new Date();
   const y = now.getFullYear();
@@ -141,9 +141,7 @@ export function buildOptions(period: Period): Option[] {
   return out;
 }
 
-// ── Baca + olah ──────────────────────────────────────────────────────────────
-// Field null = tidak terukur pada siklus itu (mis. jari tidak terdeteksi). Tiap seri
-// dirata-rata sendiri, jadi siklus tanpa SpO2/BPM tetap mengisi chart AQI.
+// field null = tidak terukur; tiap seri dirata-rata sendiri
 type Key = "aqi" | "spo2" | "bpm";
 const KEYS: Key[] = ["aqi", "spo2", "bpm"];
 export type HistoryRecord = {
@@ -155,7 +153,6 @@ export type HistoryRecord = {
   co: number | null;
   spo2: number | null;
   bpm: number | null;
-  // Detail pengujian sinkronisasi (ms). null = tidak tercatat (data lama).
   receivedAtMs: number | null; // jam HP saat data diterima dari wearable
   syncedAtMs: number | null; // jam server Firestore saat data masuk (atau jam HP saat terkonfirmasi)
   syncedBy: "server" | "hp" | null;
@@ -173,12 +170,12 @@ function toRecord(id: string, x: Record<string, unknown>): HistoryRecord | null 
   const r: HistoryRecord = {
     historyId: typeof x.historyId === "string" ? x.historyId : id,
     timestamp: x.timestamp.toMillis(),
-    aqi: num(x.aqi),
-    pm25: num(x.pm25),
-    pm10: num(x.pm10),
-    co: num(x.co),
-    spo2: num(x.spo2),
-    bpm: num(x.bpm),
+    aqi: validOrNull("AQI", x.aqi),
+    pm25: validOrNull("PM2.5", x.pm25),
+    pm10: validOrNull("PM10", x.pm10),
+    co: validOrNull("CO", x.co),
+    spo2: validOrNull("SpO2", x.spo2),
+    bpm: validOrNull("BPM", x.bpm),
     receivedAtMs: num(x.received_at_ms),
     syncedAtMs: synced,
     syncedBy: synced === null ? null : "server",
@@ -189,13 +186,10 @@ function toRecord(id: string, x: Record<string, unknown>): HistoryRecord | null 
   return r.aqi === null && r.spo2 === null && r.bpm === null ? null : r;
 }
 
-// Hasil baca Firestore disimpan sementara: data baru dari wearable selalu lewat antrean
-// lokal (pendingDocs), jadi Firestore tidak perlu dibaca ulang tiap layar di-refresh.
-// Tanpa ini kuota baca harian paket gratis (50 ribu dokumen) cepat habis.
+// Cache hasil baca: data baru lewat antrean lokal, jadi Firestore tidak dibaca ulang tiap refresh.
 const SERVER_CACHE_MS = 10 * 60_000;
 const serverCache = new Map<string, { at: number; records: Map<string, HistoryRecord> }>();
 
-// Firestore + data lokal di HP (belum / baru tersinkron), digabung per id
 async function readRecords(uid: string, start?: number, end?: number) {
   const base = collection(db, "profile", uid, "history");
   const ranged = start !== undefined && end !== undefined;
@@ -261,7 +255,7 @@ type Acc = {
   label: string;
   sum: Record<Key, number>;
   n: Record<Key, number>;
-  aqiRecs: Rec[]; // data yang membentuk bar AQI (untuk popup detail)
+  aqiRecs: Rec[];
 };
 const newAcc = (label: string): Acc => ({
   label,
@@ -318,7 +312,7 @@ function toData(accs: Acc[], resolution?: string): Data {
   return d;
 }
 
-// Rata-rata per kotak waktu. Kotak tanpa data dibuang → rentang chart mengikuti data.
+// rata-rata per kotak waktu, kotak kosong dibuang
 export function bucket(
   recs: Rec[],
   start: number,
@@ -335,9 +329,7 @@ export function bucket(
   return toData(acc);
 }
 
-// ── Granularitas adaptif (Tahun & Semua) ─────────────────────────────────────
-// Data yang belum genap setahun tetap ditampilkan: pilih satuan waktu terbesar yang
-// masih menghasilkan >= 2 titik (tahun -> bulan -> hari -> jam -> per siklus).
+// pilih satuan terbesar yang masih menghasilkan >= 2 titik
 type Level = { resolution: string; key: (d: Date) => string; label: (d: Date) => string };
 
 function adaptiveLevels(withYear: boolean, includeYearLevel: boolean): Level[] {
@@ -425,7 +417,6 @@ async function buildHistory(
   o: Option,
 ): Promise<Data> {
   if (period === "Semua") {
-    // tahun -> bulan -> hari -> jam -> per siklus, sesuai rentang data yang ada
     return adaptive(await fetchRange(), true, true);
   }
 
@@ -440,13 +431,11 @@ async function buildHistory(
       new Date(y, 0, 1).getTime(),
       new Date(y + 1, 0, 1).getTime(),
     );
-    // per bulan bila data >= 2 bulan; kalau belum, turun ke hari / jam / per siklus
     return adaptive(recs, false, false);
   }
 
   const recs = await fetchRange(start, end);
   if (period === "Hari") {
-    // 1 titik per siklus ukur, label = jam.menit data diterima
     return toData(
       recs.map((r) => {
         const t = new Date(r.t);
@@ -458,6 +447,6 @@ async function buildHistory(
   }
   if (period === "Minggu")
     return bucket(recs, start, DAY, 7, (i) => DAY_SHORT[i]);
-  const days = Math.round((end - start) / DAY); // Bulan
+  const days = Math.round((end - start) / DAY);
   return bucket(recs, start, DAY, days, (i) => String(i + 1));
 }

@@ -7,7 +7,11 @@ import { Timestamp } from "firebase/firestore";
 import { enqueueWrite } from "@/lib/offline-queue";
 import { addGuestOwner, removeGuestOwner } from "@/lib/guest-mode";
 import type { Reading } from "@/lib/device-data";
-import { parameterThreshold, type AlertParameter } from "@/lib/thresholds";
+import {
+  parameterThreshold,
+  type AlertParameter,
+  type ThresholdStatus,
+} from "@/lib/thresholds";
 import { EMERGENCY_CHANNEL_ID } from "@/lib/app-permissions";
 import { ms1, perfLog, perfNow } from "@/lib/perf";
 
@@ -94,7 +98,6 @@ function pushFailure(stage: PushRegistrationStage, error: unknown) {
   );
 }
 
-// Pesan untuk pengguna (detail teknis tetap dicatat di log)
 function pushErrorMessage(error: PushRegistrationError) {
   switch (error.stage) {
     case "permission":
@@ -187,7 +190,7 @@ async function alertApiRequest(
   return result;
 }
 
-function severityLevel(status: "normal" | "warning" | "danger"): Level {
+function severityLevel(status: ThresholdStatus): Level {
   if (status === "danger") return 2;
   if (status === "warning") return 1;
   return 0;
@@ -271,13 +274,12 @@ function notificationContent(alert: PendingAlert) {
   return { title, body };
 }
 
-// URL peta statis di Worker (ada pin; butuh GEOAPIFY_API_KEY di Worker)
+// peta statis dari Worker (butuh GEOAPIFY_API_KEY)
 export function staticMapUrl(location: Coordinate | null) {
   if (!ALERT_API_URL || !location) return null;
   return `${ALERT_API_URL}/map?lat=${location.latitude.toFixed(5)}&lon=${location.longitude.toFixed(5)}`;
 }
 
-// Data yang dibawa notifikasi = data yang dibuka dari riwayat (isi sama persis)
 function alertPayload(alert: PendingAlert, uid: string) {
   const { title, body } = notificationContent(alert);
   const data: Record<string, string> = {
@@ -300,7 +302,6 @@ function alertPayload(alert: PendingAlert, uid: string) {
   return { title, body: `${body}${locationText}`, data };
 }
 
-// Mengembalikan true bila notifikasi benar-benar dijadwalkan (untuk log PERF saja)
 async function showLocalAlert(alert: PendingAlert, uid: string): Promise<boolean> {
   const permission = await Notifications.getPermissionsAsync();
   if (permission.status !== "granted") {
@@ -309,7 +310,7 @@ async function showLocalAlert(alert: PendingAlert, uid: string): Promise<boolean
   }
   const { title, body, data } = alertPayload(alert, uid);
   await Notifications.scheduleNotificationAsync({
-    // identifier sama -> notifikasi diperbarui (mis. setelah lokasi didapat), bukan dobel
+    // identifier sama: notifikasi diperbarui, bukan dobel
     identifier: alert.eventId,
     content: { title, body, sound: "default", data },
     trigger: null,
@@ -317,10 +318,9 @@ async function showLocalAlert(alert: PendingAlert, uid: string): Promise<boolean
   return true;
 }
 
-// Simpan notifikasi ke Firestore: profile/{uid}/notifications/{eventId}
 async function saveNotificationRecord(uid: string, alert: PendingAlert) {
   const { title, body, data } = alertPayload(alert, uid);
-  // Lewat antrean offline: tetap tersimpan di HP walau tanpa sinyal, lalu disinkronkan
+  // lewat antrean offline
   await enqueueWrite(
     ["profile", uid, "notifications", alert.eventId],
     {
@@ -350,10 +350,7 @@ function recordNotification(uid: string, alert: PendingAlert) {
   });
 }
 
-// ── Lokasi ───────────────────────────────────────────────────────────────────
-// Android membatasi pengambilan GPS baru dari background. Karena itu selama wearable
-// terhubung (foreground service tipe location aktif), posisi dipantau terus dan
-// disimpan di cache, sehingga saat alert muncul koordinat langsung tersedia.
+// Android membatasi GPS dari background: posisi dipantau selama terhubung agar alert langsung berisi lokasi.
 let cachedFix: { coordinate: Coordinate; at: number } | null = null;
 let locationWatch: Location.LocationSubscription | null = null;
 let locationWatchStarting: Promise<void> | null = null;
@@ -371,7 +368,7 @@ function rememberFix(position: Location.LocationObject | null) {
 }
 
 async function hasLocationAccess() {
-  // Izin "saat digunakan" sudah cukup selama foreground service tipe location berjalan.
+  // izin "saat digunakan" cukup selama foreground service location berjalan
   const foreground = await Location.getForegroundPermissionsAsync();
   if (foreground.status === "granted") return true;
   const background = await Location.getBackgroundPermissionsAsync();
@@ -452,7 +449,7 @@ async function captureLocation(): Promise<Coordinate | null> {
       if (timeout) clearTimeout(timeout);
     }
 
-    // Cadangan: lokasi lama (maks 15 menit) tetap lebih berguna bagi kontak darurat.
+    // cadangan: lokasi lama (maks 15 menit)
     if (cachedFix && now - cachedFix.at <= LOCATION_STALE_MAX_MS) {
       return cachedFix.coordinate;
     }
@@ -490,8 +487,7 @@ function createPendingAlert(
   };
 }
 
-// Status HTTP yang tidak akan berhasil walau dicoba ulang -> event dibuang agar
-// tidak memblokir antrean alert berikutnya.
+// status yang tidak akan berhasil walau diulang: event dibuang
 function isPermanentFailure(error: unknown) {
   return (
     error instanceof PushRegistrationError &&
@@ -512,7 +508,7 @@ function scheduleRetry(uid: string) {
   const delay = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (current.attempts - 1));
   current.nextAt = Date.now() + delay;
   if (current.timer) clearTimeout(current.timer);
-  // Coba ulang walau tidak ada frame BLE baru (ESP sedang deep sleep 120 dtk)
+  // coba ulang walau tidak ada frame baru (ESP sedang tidur)
   current.timer = setTimeout(() => {
     current.timer = null;
     void enqueue(uid, async () => {
@@ -534,15 +530,13 @@ async function flushPendingAlerts(uid: string, state: AlertState, force = false)
     clearRetry(uid);
     return;
   }
-  // Akun sudah berganti (logout / login akun lain di HP yang sama): alert milik `uid`
-  // jangan dikirim memakai sesi akun lain, karena Worker mencatat alert atas nama akun
-  // yang sedang login. Alert tetap tersimpan dan dikirim saat pemiliknya login lagi.
+  // Akun berganti: alert ditahan sampai pemiliknya login lagi.
   if (auth.currentUser?.uid !== uid) {
     clearRetry(uid);
     return;
   }
   const retry = retryState.get(uid);
-  if (!force && retry && Date.now() < retry.nextAt) return; // tunggu jadwal coba ulang
+  if (!force && retry && Date.now() < retry.nextAt) return;
 
   try {
     const uncaptured = state.pending.filter((event) => !event.locationCaptured);
@@ -553,7 +547,6 @@ async function flushPendingAlerts(uid: string, state: AlertState, force = false)
         event.location ??= location;
         event.locationCaptured = true;
         if (!hadLocation && event.location) {
-          // Notifikasi lokal & riwayat diperbarui dengan koordinat
           recordNotification(uid, event);
           void showLocalAlert(event, uid).catch((error: unknown) => {
             console.error("Could not update local alert with location:", error);
@@ -565,7 +558,7 @@ async function flushPendingAlerts(uid: string, state: AlertState, force = false)
 
     while (state.pending.length > 0) {
       const event = state.pending[0];
-      // Lokasi belum didapat saat alert dibuat -> coba lagi sebelum dikirim ulang
+      // lokasi belum ada: coba lagi sebelum kirim ulang
       if (!event.location) event.location = await captureLocation();
       if (auth.currentUser?.uid !== uid) return; // akun berganti saat menunggu lokasi
       try {
@@ -594,13 +587,15 @@ async function processReading(uid: string, reading: Reading, timestampMs: number
     AQI: reading.aqi,
   };
   const newAlerts: PendingAlert[] = [];
-  const detectedAt = new Map<string, number>(); // eventId -> perfNow() saat ambang terdeteksi
+  const detectedAt = new Map<string, number>();
 
   for (const parameter of ["SpO2", "BPM", "AQI"] as const) {
     const metric = state.metrics[parameter];
     const value = readings[parameter];
     if (value === null) continue;
     const status = parameterThreshold(parameter, value);
+    // anomali tidak memicu alarm dan tidak dianggap normal
+    if (status === "unknown" || status === "anomaly") continue;
     const level = severityLevel(status);
 
     if (level === 0) {
@@ -632,7 +627,6 @@ async function processReading(uid: string, reading: Reading, timestampMs: number
     newAlerts.push(alert);
   }
 
-  // Lokasi cepat dari cache (pemantauan GPS) supaya notifikasi langsung berisi koordinat
   const quick =
     cachedFix && Date.now() - cachedFix.at <= LOCATION_FRESH_MS
       ? cachedFix.coordinate
@@ -721,12 +715,7 @@ export async function getDevicePushToken() {
 
 let tokenListener: Notifications.EventSubscription | null = null;
 
-// Token FCM bisa berganti (update app, data dihapus, rotasi Google). Tanpa ini
-// pengirim/kontak darurat tetap memakai token lama dan notifikasi gagal terkirim.
-// PENTING: expo-notifications juga memicu event ini setiap kali getDevicePushTokenAsync()
-// dipanggil. Karena itu listener memakai token dari event (TIDAK memanggil
-// getDevicePushTokenAsync lagi — itu membuat putaran tanpa henti yang menghabiskan kuota
-// Firestore lewat Worker), dan token yang sama tidak dikirim ulang.
+// Token FCM bisa berganti. Pakai token dari event: memanggil getDevicePushTokenAsync di sini memicu loop.
 export function watchPushTokenChanges() {
   if (Platform.OS === "web" || tokenListener) return () => {};
   tokenListener = Notifications.addPushTokenListener((event) => {
@@ -741,8 +730,7 @@ export function watchPushTokenChanges() {
   };
 }
 
-// Google Play Services kadang gagal sesaat (baru keluar dari mode pesawat, jaringan baru
-// tersambung) -> coba beberapa kali sebelum menyerah.
+// Play Services kadang gagal sesaat: coba beberapa kali
 const TOKEN_RETRY_DELAYS_MS = [2_000, 5_000];
 
 async function getDevicePushTokenWithRetry() {
@@ -759,8 +747,7 @@ async function getDevicePushTokenWithRetry() {
   }
 }
 
-// Token yang sudah/sedang dikirim ke server, per akun. Server (Worker) menulis ke Firestore
-// tiap kali dipanggil, jadi token yang sama TIDAK boleh dikirim berulang-ulang.
+// Token yang sudah/sedang dikirim per akun; tiap kirim = 1 tulisan Firestore.
 let registeredKey: string | null = null;
 let inflight: { key: string; promise: Promise<void> } | null = null;
 
@@ -768,14 +755,12 @@ let lastSentToken: string | null = null;
 let loggingOut = false;
 
 function sendPushToken(token: string): Promise<void> {
-  // Sedang logout: jangan daftarkan lagi token yang justru sedang dicabut. Ditolak (bukan
-  // dianggap berhasil) supaya bila langsung login lagi, pendaftaran dicoba ulang ~30 dtk.
+  // Sedang logout: ditolak agar login ulang mencoba lagi.
   if (loggingOut) return Promise.reject(new Error("Sedang logout"));
   const key = `${auth.currentUser?.uid ?? ""}:${token}`;
   if (key === registeredKey) return Promise.resolve();
   if (inflight?.key === key) return inflight.promise;
-  // fresh: Worker wajib menulis (token mungkin baru dihapus saat logout sebelumnya).
-  // Aman dari kiriman berulang karena registeredKey/inflight di atas.
+  // fresh: Worker wajib menulis
   const promise = alertApiRequest("registerPushToken", {
     token,
     platform: Platform.OS,
@@ -793,13 +778,10 @@ function sendPushToken(token: string): Promise<void> {
   return promise;
 }
 
-// Dipanggil sebelum logout: HP ini berhenti menerima notifikasi untuk akun yang keluar
-// (kalau tidak, HP yang sama sebagai tamu menerima notifikasi bertipe akun dan kartu tamu
-// di halaman awal tidak ter-update). Gagal (mis. offline) tidak menghalangi logout.
+// Sebelum logout: berhenti menerima notifikasi akun ini. Gagal tidak menghalangi logout.
 export async function unregisterPushTokenForLogout() {
   if (Platform.OS === "web" || !auth.currentUser) return;
-  // Satu permintaan per logout, tanpa coba ulang. Token diambil dari ingatan sesi ini bila
-  // ada: getDevicePushToken() memicu event token yang bisa mendaftarkannya lagi.
+  // Satu permintaan, tanpa coba ulang.
   loggingOut = true;
   try {
     const token = lastSentToken ?? (await getDevicePushToken());
@@ -813,7 +795,6 @@ export async function unregisterPushTokenForLogout() {
     registeredKey = null;
     inflight = null;
     lastSentToken = null;
-    // dibuka lagi setelah event token yang mungkin tertunda lewat (akun sudah keluar)
     setTimeout(() => {
       loggingOut = false;
     }, 3_000);
@@ -837,12 +818,8 @@ const PUSH_RETRY_BASE_MS = 30_000;
 const PUSH_RETRY_MAX_MS = 15 * 60_000;
 const PUSH_NOTIFY_AFTER = 3;
 
-// Daftarkan HP ini untuk menerima notifikasi kontak darurat, dan TERUS mencoba sampai
-// berhasil (30 dtk, 1, 2, 4 ... maks 15 menit, serta tiap aplikasi dibuka lagi). Sebelumnya
-// hanya dicoba sekali saat app dibuka: bila saat itu tanpa internet, HP tidak pernah
-// terdaftar sampai app ditutup-buka lagi.
-// onProblem dipanggil sekali bila masalahnya ada di HP (izin / Google Play Services),
-// bukan untuk sekadar tidak ada internet.
+// Daftarkan token dan terus coba sampai berhasil (30 s, lalu backoff hingga 15 menit).
+// onProblem hanya untuk masalah di HP (izin / Play Services), bukan offline.
 export function startPushRegistration(onProblem: (message: string) => void) {
   if (Platform.OS === "web") return () => {};
   let stopped = false;
@@ -918,12 +895,10 @@ export async function acceptGuestInvitation(
     typeof result.inviterName === "string"
       ? result.inviterName
       : "Pengguna AirSense";
-  // Disimpan di HP untuk kartu "Mode tamu" di halaman awal
   await addGuestOwner({ inviteId, ownerName: inviterName, acceptedAt: Date.now() });
   return inviterName;
 }
 
-// Tamu berhenti menjadi Kontak Darurat: pemilik tidak lagi mengirim peringatan ke HP ini.
 export async function leaveGuestInvitation(inviteId: string) {
   try {
     const token = await getDevicePushTokenWithRetry();

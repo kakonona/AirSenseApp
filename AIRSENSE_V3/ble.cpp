@@ -10,7 +10,7 @@
 #include <BLEUtils.h>
 #include <BLE2902.h>
 
-// ── Harus SAMA dengan aplikasi (src/lib/device-data.ts) ──
+// Harus sama dengan src/lib/device-data.ts
 #define SERVICE_UUID   "a1b2c3d4-0001-4a5b-9c8d-0123456789ab"
 #define DATA_CHAR_UUID "a1b2c3d4-0002-4a5b-9c8d-0123456789ab"   // NOTIFY  ESP -> app
 #define ACK_CHAR_UUID  "a1b2c3d4-0003-4a5b-9c8d-0123456789ab"   // WRITE   app -> ESP
@@ -19,15 +19,15 @@
 #define MAGIC     0xA5
 #define ACK_MAGIC 0xA6
 #define VERSION   3
-#define FRAME_LEN 20                 // muat dalam 1 notify (MTU default 23 -> payload 20)
-#define READV_DELAY_MS 300           // jeda sebelum advertising ulang
+#define FRAME_LEN 20                 // muat dalam 1 notify (MTU 23)
+#define READV_DELAY_MS 300
 
 #define FLAG_FINGER  0x01
 #define FLAG_FINAL   0x02
 #define FLAG_BACKLOG 0x04
 
 #define BACKLOG_MAX         24       // 24 x 150 dtk = 1 jam data tanpa HP
-#define BACKLOG_RESEND_MS   400      // jeda kirim ulang record backlog yang belum di-ACK
+#define BACKLOG_RESEND_MS   400
 
 /*
   Frame v3 (20 byte, little-endian):
@@ -47,10 +47,7 @@ struct Record {
   uint32_t tS;                       // uptime (detik) saat diukur
 };
 
-// ESP32 klasik (core 3.x) memakai stack Bluedroid: status subscribe dibaca dari descriptor BLE2902.
-// ESP32-S3 (core 3.x) memakai stack NimBLE: BLE2902 manual TIDAK dipakai (CCCD dibuat otomatis dan
-// getNotifications() pada BLE2902 manual selalu false -> data tidak pernah terkirim). Status
-// subscribe diambil dari callback onSubscribe pada characteristic data.
+// NimBLE (ESP32-S3) membuat CCCD sendiri: status subscribe diambil dari onSubscribe.
 #if defined(CONFIG_NIMBLE_ENABLED)
 static volatile bool      subscribed = false;
 #else
@@ -63,7 +60,7 @@ static volatile bool     needAdv   = false;
 static volatile uint32_t dropAt    = 0;
 static volatile bool     ackPending = false;
 static volatile uint16_t ackSeq     = 0;
-static volatile int      badWriteLen = -1;   // panjang tulisan ACK yang formatnya salah (-1 = tidak ada)
+static volatile int      badWriteLen = -1;   // -1 = tidak ada
 static bool              wasConnected = false;
 static bool              bleOn = false;
 
@@ -98,7 +95,6 @@ class ServerCB : public BLEServerCallbacks {
 };
 
 #if defined(CONFIG_NIMBLE_ENABLED)
-// NimBLE: aplikasi menulis CCCD (subscribe/unsubscribe) -> bit0 = notify aktif
 class DataCB : public BLECharacteristicCallbacks {
   void onSubscribe(BLECharacteristic*, ble_gap_conn_desc*, uint16_t subValue) override {
     subscribed = (subValue & 0x0001) != 0;
@@ -106,7 +102,7 @@ class DataCB : public BLECharacteristicCallbacks {
 };
 #endif
 
-// ACK dari aplikasi: [0xA6, seq lo, seq hi]. Diproses di loop (bleTick), bukan di callback.
+// ACK [0xA6, seq lo, seq hi], diproses di bleTick()
 class AckCB : public BLECharacteristicCallbacks {
   void onWrite(BLECharacteristic* c) override {
     auto v = c->getValue();
@@ -139,14 +135,12 @@ static void putU32(uint8_t* buf, int idx, uint32_t val) {
   for (int i = 0; i < 4; i++) buf[idx + i] = (val >> (8 * i)) & 0xFF;
 }
 
-// NaN / negatif -> 0, dibatasi 65535 agar tidak overflow.
 static uint16_t scaled(float v, float mul) {
   if (isnan(v) || v < 0) return 0;
   long r = lroundf(v * mul);
   return (r > 65535) ? 65535 : (uint16_t)r;
 }
 
-// Nilai sensor saat ini -> record (tanpa seq)
 static Record snapshot() {
   Record r;
   bool warm = uptimeMs() < WARMUP_MS;              // CO belum valid selama pemanasan
@@ -154,7 +148,7 @@ static Record snapshot() {
   r.pm25  = pmValid ? scaled(pm2_5, 10.0f) : 0;
   r.pm10  = pmValid ? scaled(pm10, 10.0f) : 0;
   r.co    = warm ? 0 : scaled(curPpm, 100.0f);
-  r.spo2  = (uint8_t)constrain(spo2, 0, 100);
+  r.spo2  = (spo2 > 100) ? 255 : (uint8_t)max(spo2, 0);  // >100 dikirim 255 agar terbaca sebagai anomali
   r.bpm   = (uint8_t)constrain(heartRate, 0, 255);
   r.aqi   = aqiMax >= 0 ? (uint16_t)aqiMax : 0xFFFF;
   r.flags = fingerPresent ? FLAG_FINGER : 0;
@@ -216,7 +210,7 @@ static void startBle() {
   BLEService* svc = pServer->createService(SERVICE_UUID);
   pChar = svc->createCharacteristic(DATA_CHAR_UUID, BLECharacteristic::PROPERTY_NOTIFY);
 #if defined(CONFIG_NIMBLE_ENABLED)
-  pChar->setCallbacks(new DataCB());   // CCCD dibuat otomatis oleh NimBLE
+  pChar->setCallbacks(new DataCB());
 #else
   cccd = new BLE2902();
   pChar->addDescriptor(cccd);
@@ -230,8 +224,8 @@ static void startBle() {
   BLEAdvertising* adv = BLEDevice::getAdvertising();
   adv->addServiceUUID(SERVICE_UUID);
   adv->setScanResponse(true);
-  adv->setMinInterval(0x20);           // 20 ms: app auto-reconnect cepat menemukan perangkat
-  adv->setMaxInterval(0x40);           // 40 ms
+  adv->setMinInterval(0x20);           // interval pendek agar reconnect cepat
+  adv->setMaxInterval(0x40);
   BLEDevice::startAdvertising();
   bleOn = true;
   Serial.printf("[BLE] advertising sebagai " DEVICE_NAME " | backlog %u record\n", blCount);
@@ -239,8 +233,7 @@ static void startBle() {
 
 void bleStop() {
   if (!bleOn) return;
-  BLEDevice::stopAdvertising();   // tanpa BLEDevice::deinit(true): deep sleep sudah mematikan radio dan BLE,
-                                  // dan deinit saat koneksi aktif memicu heap corruption
+  BLEDevice::stopAdvertising();   // tanpa deinit: deinit saat masih terhubung memicu heap corruption
   bleOn = false;
   connected = false;
 }
@@ -259,7 +252,7 @@ void bleTick() {
     Serial.println(connected ? "[BLE] terhubung" : "[BLE] terputus, advertising ulang");
   }
 
-  // Diagnostik: status subscribe notify (frame hanya dikirim bila aplikasi sudah subscribe)
+  // log perubahan status subscribe
   static bool wasSub = false;
   bool sub = canNotify();
   if (sub != wasSub) {
@@ -285,7 +278,6 @@ void bleTick() {
     }
   }
 
-  // Kirim backlog (tertua dulu), ulangi sampai di-ACK
   if (blCount > 0 && canNotify() && millis() - blLastSend >= BACKLOG_RESEND_MS) {
     blLastSend = millis();
     const Record& r = backlog[0];
@@ -307,14 +299,14 @@ uint8_t bleBacklogCount() { return blCount; }
 void bleStashFinal() {
   if (!finalFrozen || finalAcked) return;
   backlogPush(finalRec);
-  finalAcked = true;                    // sudah aman di RTC
+  finalAcked = true;
   Serial.printf("[BLE] Final seq %u belum di-ACK -> backlog (%u record)\n", finalRec.seq, blCount);
 }
 
 bool bleSend() {
   if (!canNotify()) return false;
   if (finalFrozen && !finalAcked) {
-    notifyRecord(finalRec, FLAG_FINAL, 0);   // snapshot final, dikirim ulang sampai di-ACK
+    notifyRecord(finalRec, FLAG_FINAL, 0);
     return true;
   }
   Record r = snapshot();

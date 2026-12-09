@@ -114,7 +114,6 @@ function Sheet({
   );
 }
 
-// ── Tambahkan Pengguna: email + link undangan ────────────────────────────────
 export function AddUserModal({
   visible,
   onClose,
@@ -261,7 +260,6 @@ export function AddUserModal({
   );
 }
 
-// ── Bagikan Akses Pemantauan: daftar yang memantau saya ──────────────────────
 const STATUS_LABEL = {
   pending: "Menunggu",
   accepted: "Aktif",
@@ -378,7 +376,6 @@ export function ShareAccessModal({
   );
 }
 
-// ── Kartu permintaan masuk (di halaman Monitor) ──────────────────────────────
 export function InviteCard({ invite }: { invite: MonitoredUser }) {
   const { user } = useAuth();
   const [busy, setBusy] = React.useState(false);

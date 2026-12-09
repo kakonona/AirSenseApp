@@ -1,4 +1,11 @@
 import { db, rtdb } from "@/lib/firebase";
+import {
+  checkSensor,
+  packAnomaly,
+  unpackAnomaly,
+  validOrNull,
+  type SensorKey,
+} from "@/lib/sensor-validity";
 import { subscribeLocalDevice, type LocalDevice } from "@/lib/local-device";
 import { onValue, ref } from "firebase/database";
 import {
@@ -15,7 +22,7 @@ export type DeviceState = LocalDevice;
 export const EMPTY_DEVICE: DeviceState = {
   status: "offline",
   wearable_added: false,
-  threshold_status: "normal",
+  threshold_status: "unknown",
   aqi: 0,
   pm25: 0,
   pm10: 0,
@@ -24,18 +31,36 @@ export const EMPTY_DEVICE: DeviceState = {
   bpm: 0,
 };
 
-// HP yang sedang menerima data wearable (BLE) selalu memakai nilai lokalnya. Selain itu
-// dipakai yang paling baru di antara nilai lokal dan Realtime Database.
+// HP penerima BLE memakai nilai lokal; selain itu pakai yang terbaru dari lokal/RTDB.
 function pickDevice(local: DeviceState | null, remote: DeviceState | null) {
   if (!local) return remote;
   if (!remote || local.status === "online") return local;
   return (remote.received_at_ms ?? 0) > (local.received_at_ms ?? 0) ? remote : local;
 }
 
-// Nilai terkini wearable: salinan di HP (tersedia tanpa internet) + Realtime Database
-// device/{uid} (untuk HP lain / kontak yang memantau).
+// validasi ulang sebelum ditampilkan: nilai mustahil jadi anomali
+function sanitizeDevice(d: DeviceState | null): DeviceState | null {
+  if (!d) return null;
+  const anomaly = new Set(unpackAnomaly(d.sensor_anomaly));
+  const clean = (key: SensorKey, raw: unknown) => {
+    const check = checkSensor(key, raw);
+    if (check.state === "anomaly") anomaly.add(key);
+    return anomaly.has(key) ? 0 : (check.value ?? 0);
+  };
+  const values = {
+    aqi: clean("AQI", d.aqi),
+    pm25: clean("PM2.5", d.pm25),
+    pm10: clean("PM10", d.pm10),
+    co: clean("CO", d.co),
+    spo2: clean("SpO2", d.spo2),
+    bpm: clean("BPM", d.bpm),
+  };
+  return { ...d, ...values, sensor_anomaly: packAnomaly([...anomaly]) };
+}
+
+// nilai terkini: salinan lokal + Realtime Database device/{uid}
 export function useDevice(uid?: string | null) {
-  // Nilai disimpan bersama uid-nya supaya data akun lama tidak ikut tampil saat uid berganti
+  // disimpan bersama uid agar data akun lama tidak ikut tampil
   type Slot = { uid: string; value: DeviceState | null } | null;
   const [remote, setRemote] = React.useState<Slot>(null);
   const [local, setLocal] = React.useState<Slot>(null);
@@ -54,9 +79,11 @@ export function useDevice(uid?: string | null) {
   }, [uid]);
   const device = React.useMemo(
     () =>
-      pickDevice(
-        local && local.uid === uid ? local.value : null,
-        remote && remote.uid === uid ? remote.value : null,
+      sanitizeDevice(
+        pickDevice(
+          local && local.uid === uid ? local.value : null,
+          remote && remote.uid === uid ? remote.value : null,
+        ),
       ),
     [local, remote, uid],
   );
@@ -76,7 +103,12 @@ export function useRecentBpm(uid?: string | null, n = 12) {
     return onSnapshot(
       q,
       (snap) =>
-        setValues(snap.docs.map((d) => d.data().bpm as number).reverse()),
+        setValues(
+          snap.docs
+            .map((d) => validOrNull("BPM", d.data().bpm))
+            .filter((v): v is number => v !== null)
+            .reverse(),
+        ),
       () => setValues([]),
     );
   }, [uid, n]);

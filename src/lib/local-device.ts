@@ -1,14 +1,13 @@
+import type { ThresholdStatus } from "@/lib/thresholds";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
-// ── Nilai terkini wearable yang disimpan di HP ───────────────────────────────
-// HP inilah yang menerima data dari wearable lewat BLE, jadi layar beranda tidak perlu
-// menunggu Realtime Database (yang butuh internet). Nilai terakhir juga disimpan ke
-// AsyncStorage supaya tetap tampil saat aplikasi dibuka tanpa internet.
+// Nilai terkini wearable di HP, juga disimpan ke AsyncStorage agar tampil tanpa internet.
 
 export type LocalDevice = {
   status: "online" | "offline";
   wearable_added?: boolean;
-  threshold_status: "normal" | "warning" | "danger";
+  threshold_status: ThresholdStatus;
+  sensor_anomaly?: string; // mis. "SpO2,AQI"; kosong = tidak ada anomali
   aqi: number;
   pm25: number;
   pm10: number;
@@ -21,7 +20,7 @@ export type LocalDevice = {
 const EMPTY: LocalDevice = {
   status: "offline",
   wearable_added: false,
-  threshold_status: "normal",
+  threshold_status: "unknown",
   aqi: 0,
   pm25: 0,
   pm10: 0,
@@ -63,7 +62,7 @@ function emit(uid: string) {
   for (const listener of listeners.get(uid) ?? []) listener(device);
 }
 
-// Perbarui sebagian nilai. flush = langsung simpan ke storage (perubahan status).
+// flush = langsung simpan ke storage
 export function patchLocalDevice(uid: string, patch: Partial<LocalDevice>, flush = false) {
   void load(uid).then(() => {
     const next = { ...(devices.get(uid) ?? EMPTY), ...patch };

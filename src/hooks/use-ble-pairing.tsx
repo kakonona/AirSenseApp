@@ -49,12 +49,11 @@ type BlePairingValue = {
 
 const STORAGE_KEY_PREFIX = "airsense-ble-device:";
 const SCAN_DURATION_MS = 15_000;
-// ESP hanya bangun ±30 dtk (+ maks 20 dtk menunggu app) tiap 150 dtk. Reconnect harus
-// cepat dan tanpa jeda scan, kalau tidak frame siklus itu hilang (ESP tidur tanpa kirim).
+// ESP hanya bangun ±30 s tiap 150 s: reconnect harus cepat atau frame siklus itu hilang.
 const RECONNECT_SCAN_WINDOW_MS = 25_000; // Android: maks 5 start scan / 30 dtk
 const RECONNECT_FIRST_DELAY_MS = 300;
-const RECONNECT_RESTART_MS = 1_000; // jeda antar jendela scan
-const RECONNECT_RETRY_MS = 5_000; // jeda setelah error
+const RECONNECT_RESTART_MS = 1_000;
+const RECONNECT_RETRY_MS = 5_000;
 const BlePairingContext = React.createContext<BlePairingValue | null>(null);
 
 let sharedManager: BleManager | null = null;
@@ -64,7 +63,6 @@ function getManager() {
   return sharedManager;
 }
 
-// Kode BleError react-native-ble-plx untuk koneksi yang putus / operasi dibatalkan
 const EXPECTED_DISCONNECT_CODES = new Set([2, 201, 205, 403]);
 function isExpectedDisconnect(error: unknown) {
   const code = (error as { errorCode?: unknown } | null)?.errorCode;
@@ -300,7 +298,6 @@ function useBlePairingController(): BlePairingValue {
             "Firmware wearable belum mendukung ACK (protokol v3). Flash ulang firmware AIRSENSE_V3.",
           );
         }
-        // Konfirmasi ke ESP bahwa record seq sudah aman di HP -> ESP berhenti mengirim ulang
         const sendAck = async (seq: number) => {
           const payload = ackPayload(seq);
           try {
@@ -312,7 +309,7 @@ function useBlePairingController(): BlePairingValue {
                 ackCharacteristic.uuid,
                 payload,
               );
-              // Tanpa balasan dari ESP: hanya durasi antre kirim di HP, BUKAN round-trip
+              // tanpa respons: hanya durasi antre di HP, bukan round-trip
               perfLog("ble_ack_noresp", { seq, ms: ms1(perfNow() - t0) });
             } else {
               const t0 = perfNow();
@@ -326,7 +323,7 @@ function useBlePairingController(): BlePairingValue {
               perfLog("ble_rtt", { seq, rtt_ms: ms1(rtt), oneway_ms: ms1(rtt / 2) });
             }
           } catch (ackError) {
-            // ESP akan mengirim ulang record ini; app menyaringnya sebagai duplikat
+            // ESP akan mengirim ulang; duplikat disaring
             console.warn(`[BLE] ACK seq ${seq} gagal dikirim:`, errorText(ackError));
           }
         };
@@ -350,7 +347,7 @@ function useBlePairingController(): BlePairingValue {
           (monitorError, characteristic) => {
             if (!activeRef.current) return;
             if (monitorError) {
-              // Monitor selalu error saat ESP masuk deep sleep (koneksi putus) -> bukan masalah
+              // error ini normal saat ESP deep sleep
               if (!connectedDeviceRef.current || isExpectedDisconnect(monitorError)) {
                 console.log("[BLE] monitor berhenti (perangkat tidur/terputus)");
                 return;
@@ -363,7 +360,6 @@ function useBlePairingController(): BlePairingValue {
             const reading = decodePacket(characteristic.value);
             if (!reading) return;
             void ingestReading(uid, reading, sendAck).catch((ingestError: unknown) => {
-              // Gagal kirim ke Firebase (mis. jaringan) tidak boleh dianggap error BLE
               console.warn("[BLE] Gagal mengirim data wearable ke Firebase:", ingestError);
             });
           },
@@ -377,12 +373,10 @@ function useBlePairingController(): BlePairingValue {
             disconnectRef.current = null;
             connectedDeviceRef.current = null;
             setConnected(false);
-            // Putus karena ESP deep sleep adalah perilaku normal siklus 30/120 dtk:
-            // jangan tampilkan error, cukup catat lalu auto-reconnect.
+            // putus karena deep sleep itu normal: cukup reconnect
             if (disconnectError) {
               console.log("[BLE] terputus:", errorText(disconnectError));
             }
-            // ESP masuk deep sleep -> simpan jendela ukur yang belum tersimpan
             void flushPendingReading(uid).catch((flushError: unknown) => {
               console.warn("[BLE] Gagal menyimpan jendela ukur terakhir:", flushError);
             });
@@ -392,8 +386,7 @@ function useBlePairingController(): BlePairingValue {
           },
         );
 
-        // tidak di-await: saat HP offline penulisan RTDB menunggu tanpa batas,
-        // padahal data wearable tetap harus diterima & disimpan lokal.
+        // tidak di-await: penulisan RTDB menunggu tanpa batas saat offline
         void startDeviceSession(uid).catch((sessionError: unknown) => {
           console.warn("[BLE] Gagal menandai perangkat online:", sessionError);
         });

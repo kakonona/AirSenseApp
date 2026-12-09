@@ -11,7 +11,6 @@ const char* aqiCategory(int a);
 const char* labelAQI(int a);
 uint16_t    aqiColor(int a);
 
-// konversi konsentrasi -> warna (tabel breakpoint sama dengan AQI)
 uint16_t concColorPm25(float c);
 uint16_t concColorPm10(float c);
 uint16_t concColorCo(float c);

@@ -7,10 +7,11 @@ import { processReadingAlerts } from "@/lib/emergency-alerts";
 import { enqueueWrite } from "@/lib/offline-queue";
 import { patchLocalDevice, type LocalDevice } from "@/lib/local-device";
 import { ms1, perfLog, perfNow } from "@/lib/perf";
+import { checkSensor, packAnomaly, type SensorKey } from "@/lib/sensor-validity";
 import { onDisconnect, ref, update } from "firebase/database";
 import { Timestamp } from "firebase/firestore";
 
-// ── KONTRAK BLE (harus SAMA PERSIS dengan firmware AIRSENSE_V3/ble.cpp) ───────
+// Harus sama dengan firmware AIRSENSE_V3/ble.cpp
 export const BLE_SERVICE_UUID = "a1b2c3d4-0001-4a5b-9c8d-0123456789ab";
 export const BLE_DATA_CHAR_UUID = "a1b2c3d4-0002-4a5b-9c8d-0123456789ab"; // NOTIFY ESP -> app
 export const BLE_ACK_CHAR_UUID = "a1b2c3d4-0003-4a5b-9c8d-0123456789ab"; // WRITE  app -> ESP
@@ -40,9 +41,9 @@ const FLAG_BACKLOG = 0x04;
 */
 
 export type Reading = {
-  pm25: number;
-  pm10: number;
-  co: number;
+  pm25: number | null; // null = anomali
+  pm10: number | null;
+  co: number | null;
   aqi: number | null;
   spo2: number | null; // null = jari tidak terdeteksi / data tidak valid
   bpm: number | null;
@@ -50,6 +51,7 @@ export type Reading = {
   windowDone?: boolean; // frame final: hasil jendela ukur (perlu ACK)
   backlog?: boolean; // hasil siklus lama yang belum sempat diterima (perlu ACK)
   ageSec?: number; // umur data saat diterima
+  anomaly?: SensorKey[]; // sensor yang nilainya mustahil pada frame ini
 };
 
 function crc8(bytes: Uint8Array, len: number): number {
@@ -91,12 +93,11 @@ function bytesToBase64(bytes: number[]): string {
   return out;
 }
 
-// Payload base64 untuk menulis ACK ke characteristic BLE_ACK_CHAR_UUID
 export function ackPayload(seq: number) {
   return bytesToBase64([ACK_MAGIC, seq & 0xff, (seq >> 8) & 0xff]);
 }
 
-// Terima nilai base64 dari characteristic BLE → Reading, atau null kalau bukan frame yang valid
+// base64 dari characteristic -> Reading, null bila frame tidak valid
 export function decodePacket(base64: string): Reading | null {
   let bytes: Uint8Array;
   try {
@@ -115,16 +116,40 @@ export function decodePacket(base64: string): Reading | null {
   const pm10 = v.getUint16(4, true) / 10;
   const co = v.getUint16(6, true) / 100;
   const aqiValue = v.getUint16(12, true);
-  if (pm25 > 1000 || pm10 > 1000 || co > 1000) return null;
-  if (aqiValue !== 0xffff && aqiValue > 500) return null;
+
+  // Nilai mustahil dibuang per sensor dan frame tetap di-ACK, agar ESP tidak kirim ulang.
+  const anomaly: SensorKey[] = [];
+  const take = (key: SensorKey, raw: number | null) => {
+    const check = checkSensor(key, raw);
+    if (check.state === "anomaly") anomaly.push(key);
+    return check.value;
+  };
+  const pm25Ok = take("PM2.5", pm25);
+  const pm10Ok = take("PM10", pm10);
+  const coOk = take("CO", co);
+  const sourceBroken = anomaly.length > 0;
+  let aqiOk = take("AQI", aqiValue === 0xffff ? null : aqiValue);
+  // AQI dari PM/CO yang mustahil tidak bisa dipercaya
+  if (aqiOk !== null && sourceBroken) {
+    anomaly.push("AQI");
+    aqiOk = null;
+  }
+  const spo2Ok = take("SpO2", fingerOk ? bytes[8] : null);
+  const bpmOk = take("BPM", fingerOk ? bytes[9] : null);
+  if (anomaly.length > 0) {
+    console.warn(
+      `[anomali] ${anomaly.join(", ")} | PM2.5 ${pm25} PM10 ${pm10} CO ${co} AQI ${aqiValue} SpO2 ${bytes[8]} BPM ${bytes[9]}`,
+    );
+  }
 
   return {
-    pm25,
-    pm10,
-    co,
-    aqi: aqiValue === 0xffff ? null : aqiValue,
-    spo2: fingerOk && bytes[8] >= 70 && bytes[8] <= 100 ? bytes[8] : null,
-    bpm: fingerOk && bytes[9] >= 30 && bytes[9] <= 220 ? bytes[9] : null,
+    pm25: pm25Ok,
+    pm10: pm10Ok,
+    co: coOk,
+    aqi: aqiOk,
+    spo2: spo2Ok,
+    bpm: bpmOk,
+    anomaly,
     seq: v.getUint16(10, true),
     windowDone: (flags & FLAG_FINAL) !== 0,
     backlog: (flags & FLAG_BACKLOG) !== 0,
@@ -136,30 +161,25 @@ export function thresholdStatus(r: {
   aqi: number | null;
   spo2: number | null;
   bpm: number | null;
+  anomaly?: SensorKey[];
 }): ThresholdStatus {
   return thresholdStatusForReading(r);
 }
 
-// ── SIKLUS UKUR (sama dengan firmware cycle.h) ───────────────────────────────
-// ESP bangun -> jendela ukur maks 30 dtk (selesai lebih awal bila semua data valid)
-// -> kirim frame final sampai di-ACK (maks 20 dtk) -> deep sleep 120 dtk -> ulang.
-// 1 frame final / backlog = 1 dokumen riwayat. Dokumen disimpan dulu di HP (antrean
-// offline), BARU di-ACK ke ESP, sehingga data tidak hilang walau HP tanpa sinyal.
+// Siklus ukur (lihat firmware cycle.h). Record disimpan ke antrean lokal dulu, baru di-ACK.
 const NEW_WINDOW_GAP_MS = 15_000; // jeda antar frame lebih dari ini = ESP sempat tidur
 
 export type AckFn = (seq: number) => Promise<void>;
 
-// Frame live satu jendela digabung: dipakai melengkapi field final yang kosong.
 let windowUid: string | null = null;
 let windowLastFrameAt = 0;
 let windowMerged: Reading | null = null;
 let windowStored = false; // jendela ini sudah tersimpan (dari frame final)
 
-// Cadangan bila frame final tidak sampai: hasil gabungan jendela disimpan sendiri.
-// Kalau final tsb datang belakangan lewat backlog, dokumen yang sama ditimpa (bukan dobel).
+// Cadangan bila frame final tidak sampai; backlog yang datang belakangan menimpa dokumen yang sama.
 const fallbackIds: { seq: number; at: number; id: string }[] = [];
 
-// Record yang sudah diterima (ESP mengirim ulang bila ACK hilang di jalan)
+// seq yang sudah diterima (ESP kirim ulang bila ACK hilang)
 const received: { seq: number; at: number }[] = [];
 function alreadyReceived(seq: number, measuredAt: number) {
   return received.some(
@@ -171,17 +191,17 @@ function markReceived(seq: number, measuredAt: number) {
   if (received.length > 200) received.shift();
 }
 
-// Nilai valid terakhir per field (frame awal jendela sering belum lengkap).
 function mergeReading(prev: Reading | null, r: Reading): Reading {
   if (!prev) return { ...r };
   return {
-    pm25: r.pm25 > 0 ? r.pm25 : prev.pm25,
-    pm10: r.pm10 > 0 ? r.pm10 : prev.pm10,
-    co: r.co > 0 ? r.co : prev.co,
+    pm25: r.pm25 || prev.pm25,
+    pm10: r.pm10 || prev.pm10,
+    co: r.co || prev.co,
     aqi: r.aqi ?? prev.aqi,
     spo2: r.spo2 ?? prev.spo2,
     bpm: r.bpm ?? prev.bpm,
     seq: r.seq ?? prev.seq,
+    anomaly: [...new Set([...(prev.anomaly ?? []), ...(r.anomaly ?? [])])],
   };
 }
 
@@ -191,11 +211,20 @@ async function storeRecord(
   measuredAt: number,
   source: "final" | "backlog" | "window",
 ): Promise<string | null> {
-  // Simpan selama ada minimal satu nilai; field kosong (mis. jari tidak terdeteksi) = null
+  // disimpan bila ada minimal satu nilai
   if (r.aqi === null && r.spo2 === null && r.bpm === null) {
     console.log(`[history] ${source} seq ${r.seq} dilewati: AQI, SpO2 & BPM kosong semua`);
     return null;
   }
+  const values: Record<SensorKey, number | null> = {
+    SpO2: r.spo2,
+    BPM: r.bpm,
+    AQI: r.aqi,
+    "PM2.5": r.pm25,
+    PM10: r.pm10,
+    CO: r.co,
+  };
+  const anomaly = (r.anomaly ?? []).filter((k) => values[k] === null);
   const reuse =
     source === "backlog" && r.seq !== undefined
       ? fallbackIds.find((f) => f.seq === r.seq && Math.abs(f.at - measuredAt) < 180_000)
@@ -214,12 +243,12 @@ async function storeRecord(
     co: r.co,
     spo2: r.spo2,
     bpm: r.bpm,
+    ...(anomaly.length > 0 ? { sensor_anomaly: packAnomaly(anomaly) } : {}),
   });
   console.log(`[history] ${source} seq ${r.seq} tersimpan di HP (${historyId})`);
   return historyId;
 }
 
-// Jendela berakhir tanpa frame final yang tersimpan -> simpan gabungan frame live-nya
 async function storeWindowFallback(uid: string) {
   if (!windowMerged || windowStored) return;
   const merged = windowMerged;
@@ -235,7 +264,6 @@ async function storeWindowFallback(uid: string) {
   }
 }
 
-// Data sudah diamankan per record saat diterima; saat putus cukup reset jendela.
 export async function flushPendingReading(uid: string) {
   if (windowUid === uid) {
     await storeWindowFallback(uid);
@@ -244,11 +272,10 @@ export async function flushPendingReading(uid: string) {
   }
 }
 
-// Dipanggil setiap ada frame valid dari wearable
 export async function ingestReading(uid: string, r: Reading, ack: AckFn) {
   const now = Date.now();
 
-  // Hasil siklus lama dari backlog ESP: simpan dengan waktu ukur aslinya, lalu ACK.
+  // backlog: simpan dengan waktu ukur asli, lalu ACK
   if (r.backlog) {
     const measuredAt = now - (r.ageSec ?? 0) * 1000;
     if (r.seq !== undefined) {
@@ -275,7 +302,7 @@ export async function ingestReading(uid: string, r: Reading, ack: AckFn) {
   windowLastFrameAt = now;
 
   if (r.windowDone && r.seq !== undefined) {
-    // Frame final = snapshot resmi ESP; field kosong dilengkapi dari frame live jendela ini
+    // final: field kosong dilengkapi dari frame live jendela ini
     if (!alreadyReceived(r.seq, now) && !windowStored) {
       const merged = windowMerged ? mergeReading(windowMerged, r) : r;
       await storeRecord(uid, { ...merged, seq: r.seq }, now, "final");
@@ -287,38 +314,39 @@ export async function ingestReading(uid: string, r: Reading, ack: AckFn) {
     windowMerged = mergeReading(windowMerged, r);
   }
 
-  // Realtime Database: nilai terkini (hanya bermakna saat online; tidak diantre)
+  // RTDB: nilai terkini, tidak diantre
   const live: Record<string, string | number | boolean | null> = {
     status: "online",
     wearable_added: true,
     threshold_status,
     sequence: r.seq ?? null,
     received_at_ms: now,
-    co: r.co,
+    sensor_anomaly: packAnomaly(r.anomaly ?? []),
   };
-  // ESP mengirim PM = 0 selama sensor PM belum stabil (awal tiap siklus) dan AQI kosong
-  // sebelum terhitung. Nilai seperti itu tidak boleh menimpa nilai valid terakhir.
+  // PM 0 / AQI kosong di awal siklus tidak boleh menimpa nilai terakhir
   if (r.aqi !== null) live.aqi = r.aqi;
-  if (r.pm25 > 0) live.pm25 = r.pm25;
-  if (r.pm10 > 0) live.pm10 = r.pm10;
+  if (r.pm25) live.pm25 = r.pm25;
+  if (r.pm10) live.pm10 = r.pm10;
+  if (r.co !== null) live.co = r.co;
   if (r.spo2 !== null) live.spo2 = r.spo2;
   if (r.bpm !== null) live.bpm = r.bpm;
 
-  // Salinan di HP: beranda tetap menampilkan data walau tanpa internet
+  // salinan lokal agar beranda tetap tampil saat offline
   const local: Partial<LocalDevice> = {
     status: "online",
     wearable_added: true,
     threshold_status,
     received_at_ms: now,
-    co: r.co,
+    sensor_anomaly: packAnomaly(r.anomaly ?? []),
   };
   if (r.aqi !== null) local.aqi = r.aqi;
-  if (r.pm25 > 0) local.pm25 = r.pm25;
-  if (r.pm10 > 0) local.pm10 = r.pm10;
+  if (r.pm25) local.pm25 = r.pm25;
+  if (r.pm10) local.pm10 = r.pm10;
+  if (r.co !== null) local.co = r.co;
   if (r.spo2 !== null) local.spo2 = r.spo2;
   if (r.bpm !== null) local.bpm = r.bpm;
   patchLocalDevice(uid, local);
-
+ 
   const rtdbStart = perfNow();
   void update(ref(rtdb, `device/${uid}`), live)
     .then(() => {
@@ -330,9 +358,9 @@ export async function ingestReading(uid: string, r: Reading, ack: AckFn) {
   return threshold_status;
 }
 
-// Kalau HP terputus dari internet / app ditutup, Firebase otomatis set offline
+// Firebase set offline otomatis saat koneksi putus
 export async function startDeviceSession(uid: string) {
-  // Status di HP dulu: dua perintah di bawah menunggu tanpa batas bila tidak ada internet
+  // status lokal dulu: perintah di bawah menunggu tanpa batas saat offline
   patchLocalDevice(uid, { status: "online", wearable_added: true }, true);
   const deviceRef = ref(rtdb, `device/${uid}`);
   await onDisconnect(deviceRef).update({ status: "offline" });

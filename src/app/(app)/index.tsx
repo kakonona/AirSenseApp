@@ -7,6 +7,7 @@ import { useAuth } from "@/context/auth-context";
 import { getRecommendations, getStatus } from "@/data/mock-air-quality";
 import { useBlePairing } from "@/hooks/use-ble-pairing";
 import { EMPTY_DEVICE, useDevice, useRecentBpm } from "@/hooks/use-device";
+import { unpackAnomaly } from "@/lib/sensor-validity";
 import { useTabNavigation } from "@/hooks/use-tab-navigation";
 import { Feather } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
@@ -41,6 +42,29 @@ const todayLabel = () => {
   const d = new Date();
   return `${DAYS[d.getDay()]}, ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
 };
+const sameDay = (a: number, b: number) => {
+  const x = new Date(a);
+  const y = new Date(b);
+  return (
+    x.getFullYear() === y.getFullYear() &&
+    x.getMonth() === y.getMonth() &&
+    x.getDate() === y.getDate()
+  );
+};
+const pad2 = (n: number) => String(n).padStart(2, "0");
+const lastDataLabel = (ms: number) => {
+  const d = new Date(ms);
+  return `${d.getDate()} ${MONTHS[d.getMonth()].slice(0, 3)} ${d.getFullYear()}, ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+};
+// diperbarui tiap menit agar kartu berganti saat lewat tengah malam
+function useMinuteClock() {
+  const [now, setNow] = React.useState(() => Date.now());
+  React.useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(id);
+  }, []);
+  return now;
+}
 const greeting = () => {
   const h = new Date().getHours();
   return h < 11
@@ -97,8 +121,18 @@ export default function HomeScreen() {
     d.co > 0 ||
     d.spo2 > 0 ||
     d.bpm > 0;
+  const now = useMinuteClock();
+  const lastMs = d.received_at_ms;
+  // Data terakhir bukan dari hari ini -> jangan tampilkan seolah kondisi udara saat ini
+  const noDataToday = !lastMs || !sameDay(lastMs, now);
   const status = getStatus(d.aqi);
-  const recommendations = getRecommendations(status, d.aqi);
+  const anomaly = unpackAnomaly(d.sensor_anomaly);
+  const aqiAnomaly = anomaly.includes("AQI");
+  // AQI 0 dengan semua polutan 0 = belum pernah terhitung, bukan udara "Baik"
+  const aqiNotReady =
+    !aqiAnomaly && d.aqi === 0 && d.pm25 === 0 && d.pm10 === 0 && d.co === 0;
+  const aqiUnusable = noDataToday || aqiAnomaly || aqiNotReady;
+  const recommendations = aqiUnusable ? [] : getRecommendations(status, d.aqi);
 
   return (
     <ScreenBackground>
@@ -108,7 +142,6 @@ export default function HomeScreen() {
           contentContainerStyle={{ paddingBottom: 100 }}
           showsVerticalScrollIndicator={false}
         >
-          {/* Header */}
           <View
             style={{
               paddingHorizontal: 16,
@@ -348,7 +381,7 @@ export default function HomeScreen() {
                 </Pressable>
               </View>
 
-              {d.status !== "online" && (
+              {d.status !== "online" && !noDataToday && (
                 <Text
                   style={{
                     marginHorizontal: 16,
@@ -366,20 +399,32 @@ export default function HomeScreen() {
                 <AirQualityScore
                   score={d.aqi}
                   date={todayLabel()}
+                  empty={noDataToday || aqiNotReady}
+                  anomaly={aqiAnomaly}
+                  emptyNote={
+                    lastMs && noDataToday
+                      ? `Data terakhir: ${lastDataLabel(lastMs)}.\nNilai akan muncul otomatis saat ada data baru.`
+                      : undefined
+                  }
                   pollutants={[
                     {
                       label: "PM2.5",
-                      value: d.pm25,
+                      value: anomaly.includes("PM2.5") ? null : d.pm25,
                       unit: "µg/m³",
                       color: "#F0BD8C",
                     },
                     {
                       label: "PM10",
-                      value: d.pm10 ?? 0,
+                      value: anomaly.includes("PM10") ? null : d.pm10,
                       unit: "µg/m³",
                       color: "#F5E08C",
                     },
-                    { label: "CO", value: d.co, unit: "ppm", color: "#A8D3B9" },
+                    {
+                      label: "CO",
+                      value: anomaly.includes("CO") ? null : d.co,
+                      unit: "ppm",
+                      color: "#A8D3B9",
+                    },
                   ]}
                 />
               </View>
@@ -389,6 +434,9 @@ export default function HomeScreen() {
                   spo2={d.spo2}
                   heartRate={d.bpm}
                   bpmHistory={bpmHistory}
+                  empty={noDataToday}
+                  spo2Anomaly={anomaly.includes("SpO2")}
+                  bpmAnomaly={anomaly.includes("BPM")}
                 />
               </View>
 
@@ -409,7 +457,11 @@ export default function HomeScreen() {
                   ))
                 ) : (
                   <Text style={{ fontSize: 14, color: "#6b7280" }}>
-                    Tidak ada rekomendasi saat ini.
+                    {aqiAnomaly && !noDataToday
+                      ? "Rekomendasi tidak diberikan karena nilai AQI dari sensor tidak valid."
+                      : aqiUnusable
+                        ? "Rekomendasi muncul setelah ada data hari ini."
+                        : "Tidak ada rekomendasi saat ini."}
                   </Text>
                 )}
               </View>

@@ -16,10 +16,7 @@
 static Arduino_DataBus *bus = new Arduino_ESP32SPI(TFT_DC, TFT_CS, TFT_SCK, TFT_MOSI, TFT_MISO);
 Arduino_GFX *gfx = new Arduino_ST7789(bus, TFT_RESET, 0, true, SCR_W, SCR_H, 0, 20, 0, 20);
 
-// ---- Backlight ----
-// Transistor PNP high-side: pin LOW = BL nyala, HIGH = BL mati (BL_ACTIVE_LOW=1).
-// Saat deep sleep pin dikunci HIGH (gpio_hold). Pasang pull-up (47k-100k) dari basis ke 3.3V
-// supaya BL tetap mati selagi pin floating (reset/boot).
+// BL lewat PNP high-side: LOW = nyala. Saat deep sleep pin dikunci HIGH; perlu pull-up di basis.
 static bool dispReady = false;
 static bool blAttached = false;
 
@@ -43,7 +40,7 @@ void setBacklight(uint8_t v) {
 
 static void initBacklight() {
 #if TFT_BL >= 0
-  gpio_hold_dis((gpio_num_t)TFT_BL);         // lepas kunci sisa deep sleep
+  gpio_hold_dis((gpio_num_t)TFT_BL);
   #if ESP_ARDUINO_VERSION_MAJOR >= 3
     ledcAttach(TFT_BL, 5000, 8);
   #else
@@ -55,7 +52,6 @@ static void initBacklight() {
   setBacklight(BRIGHT_FULL);
 }
 
-// Paksa pin BL ke level MATI dan kunci. Tidak menyentuh TFT.
 void backlightForceOff() {
 #if TFT_BL >= 0
   gpio_hold_dis((gpio_num_t)TFT_BL);
@@ -89,11 +85,10 @@ void displayPrepareSleep() {
     blAttached = false;
   }
   backlightForceOff();
-  gpio_deep_sleep_hold_en();                 // pin hold bertahan selama deep sleep
+  gpio_deep_sleep_hold_en();
 #endif
 }
 
-// ---- Helper teks ----
 void printCentered(const String &s, int cx, int y, uint8_t size, uint16_t color) {
   int16_t x1, y1; uint16_t w, h;
   gfx->setTextSize(size);
@@ -119,7 +114,6 @@ static void printLeft(const String &s, int x, int y, uint8_t size, uint16_t colo
   gfx->print(s);
 }
 
-// ---- Helper gambar ----
 void drawCard(int x, int y, int w, int h, uint16_t accent) {
   gfx->fillRoundRect(x, y, w, h, 10, C_CARD);
   gfx->drawRoundRect(x, y, w, h, 10, accent);
@@ -147,7 +141,7 @@ static void drawDropIcon(int x, int y, uint16_t color) {
   gfx->fillCircle(x, y + 3, 5, color);
 }
 
-// ---- Warna (tampilan saja, bukan standar medis) ----
+// warna tampilan saja, bukan standar medis
 static uint16_t colorHR(int v) {
   if (v >= 60 && v <= 100) return C_GREEN;
   if ((v >= 50 && v < 60) || (v > 100 && v <= 120)) return C_YELLOW;
@@ -164,7 +158,6 @@ static uint16_t colorBattery(int p) {
   return C_GREEN;
 }
 
-// ---- Layout (y) ----
 static const int Y_HR   = 34;
 static const int Y_AQI  = 118;
 static const int Y_ROW1 = 182;
@@ -301,7 +294,7 @@ void showMsg(const char* msg, uint16_t col) {
   printCentered(msg, SCR_W / 2, 122, 2, col);
 }
 
-// ---- Cache (anti flicker) ----
+// cache untuk mencegah flicker
 static int  pHR = -2, pSpO2 = -2, pHrState = -1;
 static int  pAqi = -9, pAqiPm25 = -9, pAqiPm10 = -9, pAqiCo = -9;
 static int  pQ25 = -9, pQ10 = -9, pQCo = -9, pCoStat = -9;

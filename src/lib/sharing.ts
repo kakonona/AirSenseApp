@@ -7,8 +7,7 @@ import { doc, getDoc } from "firebase/firestore";
 
 export type Me = { uid: string; name: string; email: string };
 
-// Tulisan Firestore di file ini lewat REST (writeNow), bukan setDoc/updateDoc SDK:
-// lihat penjelasan di firestore-rest.ts.
+// tulisan lewat REST (writeNow), lihat firestore-rest.ts
 
 // A menambahkan B sebagai kontak darurat → B akan memantau A (setelah B menerima)
 export async function addUserByEmail(me: Me, rawEmail: string) {

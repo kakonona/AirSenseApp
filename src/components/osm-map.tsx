@@ -1,7 +1,7 @@
 import React from "react";
 import { Image, Pressable, Text, View } from "react-native";
 
-// Peta OpenStreetMap gratis tanpa API key: tile 256px disusun manual + pin di tengah.
+// Peta OSM tanpa API key: tile disusun manual, pin di tengah.
 // Tile diambil lewat proxy Worker (cache + User-Agent sesuai kebijakan OSM).
 const TILE = 256;
 const API_URL = process.env.EXPO_PUBLIC_ALERT_API_URL?.replace(/\/+$/, "");
@@ -94,7 +94,6 @@ export function OsmMap({
             style={{ position: "absolute", left: t.x, top: t.y, width: TILE, height: TILE }}
           />
         ))}
-        {/* pin lokasi */}
         <View
           pointerEvents="none"
           style={{
