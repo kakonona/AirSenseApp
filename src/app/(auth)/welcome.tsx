@@ -55,7 +55,6 @@ function useNotificationsAllowed() {
   return allowed;
 }
 
-// ── Kartu mode tamu ──────────────────────────────────────────────────────────
 function GuestCard({
   owners,
   alerts,
@@ -167,7 +166,6 @@ function GuestCard({
   );
 }
 
-// ── Lembar pengaturan (tombol ⚙️) ─────────────────────────────────────────────
 function SettingsRow({
   icon,
   label,
@@ -353,7 +351,6 @@ export default function WelcomeScreen() {
         }}
       />
 
-      {/* Kanan atas: posisi umum tombol pengaturan di Android (kiri atas untuk kembali) */}
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="Pengaturan"

@@ -1,3 +1,4 @@
+import { ANOMALY_LABEL, checkSensor } from "@/lib/sensor-validity";
 import React, { useEffect, useRef, useState } from "react";
 import {
   Animated,
@@ -9,10 +10,10 @@ import {
 import { Path, Svg } from "react-native-svg";
 
 interface PollutantReading {
-  label: string; // e.g. "PM2.5"
-  value: number;
-  unit: string; // e.g. "µg/m³"
-  color: string; // dot color
+  label: string;
+  value: number | null; // null = anomali, tampil "—"
+  unit: string;
+  color: string;
 }
 
 interface AirQualityScoreProps {
@@ -20,7 +21,21 @@ interface AirQualityScoreProps {
   date?: string;
   pollutants?: PollutantReading[];
   onPressArrow?: () => void;
+  // belum ada data hari ini: tampil "—" dan gauge abu-abu
+  empty?: boolean;
+  emptyNote?: string;
+  // wearable mengirim nilai AQI mustahil
+  anomaly?: boolean;
 }
+
+const ANOMALY_LEVEL = { label: ANOMALY_LABEL, color: "#B45309" };
+const ANOMALY_NOTE =
+  "Nilai AQI dari sensor tidak masuk akal (harus angka 0–500), jadi tidak dinilai. Periksa wearable.";
+
+const EMPTY_LEVEL = {
+  label: "Belum ada data hari ini",
+  color: "#6B7280",
+};
 
 const DEFAULT_POLLUTANTS: PollutantReading[] = [
   { label: "PM2.5", value: 39.2, unit: "µg/m³", color: "#F0BD8C" },
@@ -28,18 +43,15 @@ const DEFAULT_POLLUTANTS: PollutantReading[] = [
   { label: "CO", value: 0.49, unit: "µg/m³", color: "#A8D3B9" },
 ];
 
-// Continuous color stops across 0–500, pastel palette following
-// the standard AQI breakpoints (0-50 green, 51-100 yellow, 101-150
-// orange, 151-200 red, 201-300 purple, 301+ maroon) — smooth gradient
-// between each stop, not a hard cutoff.
+// Gradasi 0–500 mengikuti breakpoint AQI.
 const COLOR_STOPS: { aqi: number; r: number; g: number; b: number }[] = [
-  { aqi: 0, r: 168, g: 211, b: 185 }, // #A8D3B9 pastel hijau — Baik
+  { aqi: 0, r: 168, g: 211, b: 185 }, // Baik
   { aqi: 50, r: 168, g: 211, b: 185 },
-  { aqi: 100, r: 240, g: 222, b: 150 }, // pastel kuning — Sedang
-  { aqi: 150, r: 236, g: 191, b: 145 }, // pastel oranye — Tdk Sehat Sensitif
-  { aqi: 200, r: 224, g: 148, b: 140 }, // pastel merah — Tidak Sehat
-  { aqi: 300, r: 189, g: 150, b: 196 }, // pastel ungu — Sangat Tidak Sehat
-  { aqi: 500, r: 163, g: 110, b: 110 }, // pastel maroon — Berbahaya
+  { aqi: 100, r: 240, g: 222, b: 150 }, // Sedang
+  { aqi: 150, r: 236, g: 191, b: 145 }, // Tidak sehat (sensitif)
+  { aqi: 200, r: 224, g: 148, b: 140 }, // Tidak sehat
+  { aqi: 300, r: 189, g: 150, b: 196 }, // Sangat tidak sehat
+  { aqi: 500, r: 163, g: 110, b: 110 }, // Berbahaya
 ];
 
 function lerpColor(aqi: number): { r: number; g: number; b: number } {
@@ -70,21 +82,62 @@ function toHex({ r, g, b }: { r: number; g: number; b: number }) {
 }
 
 const AQI_LEVELS = [
-  { max: 50, label: "Baik", color: "#7FB88F" },
-  { max: 100, label: "Sedang", color: "#C9A227" },
-  { max: 150, label: "Tidak Sehat utk Sensitif", color: "#C97A3D" },
-  { max: 200, label: "Tidak Sehat", color: "#C15C55" },
-  { max: 300, label: "Sangat Tidak Sehat", color: "#8E5FA3" },
-  { max: Infinity, label: "Berbahaya", color: "#7A4A4A" },
+  {
+    max: 50,
+    label: "Baik",
+    color: "#5E9E6F",
+    range: "0–50",
+    verdict: "Aman",
+    note: "Udara bersih, aman untuk semua aktivitas di luar.",
+  },
+  {
+    max: 100,
+    label: "Sedang",
+    color: "#B08A12",
+    range: "51–100",
+    verdict: "Cukup aman",
+    note: "Kelompok sensitif sebaiknya tidak terlalu lama di luar.",
+  },
+  {
+    max: 150,
+    label: "Tidak Sehat utk Sensitif",
+    color: "#C97A3D",
+    range: "101–150",
+    verdict: "Waspada",
+    note: "Anak, lansia & penderita asma kurangi aktivitas di luar.",
+  },
+  {
+    max: 200,
+    label: "Tidak Sehat",
+    color: "#C15C55",
+    range: "151–200",
+    verdict: "Tidak aman",
+    note: "Batasi aktivitas di luar dan gunakan masker.",
+  },
+  {
+    max: 300,
+    label: "Sangat Tidak Sehat",
+    color: "#8E5FA3",
+    range: "201–300",
+    verdict: "Bahaya",
+    note: "Hindari aktivitas di luar, gunakan masker N95.",
+  },
+  {
+    max: Infinity,
+    label: "Berbahaya",
+    color: "#7A4A4A",
+    range: "301+",
+    verdict: "Darurat",
+    note: "Tetap di dalam ruangan, tutup jendela & pintu.",
+  },
 ];
 
-function getLevel(s: number): { label: string; color: string } {
+function getLevel(s: number): (typeof AQI_LEVELS)[number] {
   return (
     AQI_LEVELS.find((lvl) => s <= lvl.max) ?? AQI_LEVELS[AQI_LEVELS.length - 1]
   );
 }
 
-// point on an ellipse (elongated arc), given center, radii, angle
 function ellipticalXY(
   cx: number,
   cy: number,
@@ -96,7 +149,6 @@ function ellipticalXY(
   return { x: cx + rx * Math.cos(rad), y: cy + ry * Math.sin(rad) };
 }
 
-// ---- Arc gauge: elongated half-circle, 180deg span (left to right, opening down) ----
 const CornerArrowButton = ({ onPress }: { onPress?: () => void }) => (
   <Pressable
     onPress={onPress}
@@ -123,6 +175,9 @@ export const AirQualityScore = React.memo(
     date = "Senin, 25 Mei 2026",
     pollutants = DEFAULT_POLLUTANTS,
     onPressArrow,
+    empty: noData = false,
+    emptyNote,
+    anomaly = false,
   }: AirQualityScoreProps) => {
     const animatedScore = useRef(new Animated.Value(110)).current;
     const [displayScore, setDisplayScore] = useState(110);
@@ -154,19 +209,23 @@ export const AirQualityScore = React.memo(
       return () => clearInterval(interval);
     }, [animatedScore, externalScore]);
 
-    const score = externalScore ?? displayScore;
+    const isAnomaly =
+      !noData &&
+      (anomaly ||
+        (externalScore !== undefined &&
+          checkSensor("AQI", externalScore).state !== "valid"));
+    const empty = noData || isAnomaly;
+    const score = empty ? 0 : (externalScore ?? displayScore);
 
     const cardW = screenW - 32;
-    // elongated half-circle: wider than tall
     const ARC_W = Math.min(cardW - 16, 380);
     const ARC_H = ARC_W * 0.52;
-    const SW = ARC_W * 0.115; // stroke width — thicker arc
+    const SW = ARC_W * 0.115;
     const cx = ARC_W / 2;
-    const cy = ARC_H + SW / 2; // baseline sits at bottom of the arc box, minus stroke padding
+    const cy = ARC_H + SW / 2;
     const rx = ARC_W / 2 - SW / 2;
     const ry = ARC_H - SW / 2;
 
-    // 180deg span: from 180deg (left) to 360deg (right), opening downward
     const START_DEG = 190;
     const END_DEG = 350;
     const totalSpan = END_DEG - START_DEG;
@@ -177,17 +236,12 @@ export const AirQualityScore = React.memo(
     const colorAtScore = lerpColor(score);
     const colorHex = toHex(colorAtScore);
 
-    // progress arc as many small overlapping segments — smooth per-pixel
-    // gradient that actually follows the curve (unlike a linear SVG
-    // gradient, which draws straight across and looks wrong on a bend).
-    // Segments intentionally overlap by a hair so there's never a gap,
-    // and every segment uses a flat "butt" cap so nothing stacks into a
-    // solid dot — only the two outermost tips get a round cap.
+    // Busur digambar per segmen kecil agar gradasi mengikuti lengkungan.
     const ARC_SEGMENTS = 100;
     const progressSegs: { path: string; color: string }[] = [];
     if (frac > 0.004) {
       const segCount = Math.max(1, Math.ceil(ARC_SEGMENTS * frac));
-      const overlapDeg = totalSpan * 0.001; // small overlap: keeps seams closed under the round caps
+      const overlapDeg = totalSpan * 0.001;
       for (let i = 0; i < segCount; i++) {
         const t0 = (i / segCount) * frac;
         const t1 = ((i + 1) / segCount) * frac;
@@ -208,7 +262,6 @@ export const AirQualityScore = React.memo(
     const progStart = ellipticalXY(cx, cy, rx, ry, START_DEG);
     const progEnd = ellipticalXY(cx, cy, rx, ry, progEndDeg);
 
-    // remaining (track) arc, single flat gray path
     const trackStart = ellipticalXY(cx, cy, rx, ry, START_DEG + progSpan);
     const trackEnd = ellipticalXY(cx, cy, rx, ry, END_DEG);
     const trackLargeArc = totalSpan - progSpan > 180 ? 1 : 0;
@@ -217,7 +270,12 @@ export const AirQualityScore = React.memo(
         ? `M ${trackStart.x} ${trackStart.y} A ${rx} ${ry} 0 ${trackLargeArc} 1 ${trackEnd.x} ${trackEnd.y}`
         : "";
 
-    const level = getLevel(score);
+    const realLevel = getLevel(score);
+    const level = isAnomaly
+      ? { ...realLevel, ...ANOMALY_LEVEL }
+      : empty
+        ? { ...realLevel, ...EMPTY_LEVEL }
+        : realLevel;
 
     return (
       <View style={{ paddingHorizontal: 16 }}>
@@ -263,7 +321,6 @@ export const AirQualityScore = React.memo(
               height={ARC_H + SW}
               style={{ position: "absolute", top: 0 }}
             >
-              {/* track (remaining) arc, drawn first so progress sits above it */}
               {trackPath !== "" && (
                 <Path
                   d={trackPath}
@@ -273,10 +330,6 @@ export const AirQualityScore = React.memo(
                   strokeLinecap="round"
                 />
               )}
-              {/* progress arc, many overlapping segments for a smooth
-                    curve-following gradient. Every segment is short and
-                    round-capped so segments blend into each other with no
-                    gaps and no single point stacks up into a visible dot. */}
               {progressSegs.map((seg, i) => (
                 <Path
                   key={i}
@@ -289,7 +342,6 @@ export const AirQualityScore = React.memo(
               ))}
             </Svg>
 
-            {/* center content */}
             <View style={{ alignItems: "center", marginBottom: ARC_H * 0.15 }}>
               <Text
                 style={{
@@ -299,29 +351,86 @@ export const AirQualityScore = React.memo(
                   lineHeight: ARC_W * 0.23,
                 }}
               >
-                {Math.round(score)}
+                {empty ? "—" : score >= 500 ? "500+" : Math.round(score)}
               </Text>
-              <Text style={{ fontSize: 12, color: "#9ca3af", marginTop: 2 }}>
+              <Text style={{ fontSize: 11, color: "#9ca3af", marginTop: 1 }}>
                 AQI⁺
               </Text>
-              <Text
+              <View
                 style={{
-                  fontSize: 13,
-                  fontWeight: "600",
-                  color: level.color,
-                  marginTop: 2,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  marginTop: 5,
+                  paddingVertical: 4,
+                  paddingHorizontal: 11,
+                  borderRadius: 999,
+                  backgroundColor: level.color + "1F",
+                  borderWidth: 1,
+                  borderColor: level.color + "40",
                 }}
               >
-                {level.label}
-              </Text>
+                <View
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: 4,
+                    backgroundColor: level.color,
+                    marginRight: 6,
+                  }}
+                />
+                <Text
+                  style={{
+                    fontSize: 15,
+                    fontWeight: "800",
+                    color: level.color,
+                    letterSpacing: 0.2,
+                  }}
+                  numberOfLines={1}
+                >
+                  {level.label}
+                </Text>
+              </View>
             </View>
           </View>
 
-          {/* pollutant badges row + arrow, all inline together */}
+          <View
+            style={{
+              alignItems: "center",
+              marginTop: -14,
+              paddingHorizontal: 12,
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 12.5,
+                color: "#4b5563",
+                textAlign: "center",
+                lineHeight: 17,
+              }}
+            >
+              {empty ? (
+                isAnomaly
+                  ? ANOMALY_NOTE
+                  : (emptyNote ?? "Data akan muncul otomatis saat wearable mengirim data.")
+              ) : (
+                <>
+                  <Text style={{ fontWeight: "800", color: level.color }}>
+                    {level.verdict}
+                  </Text>
+                  <Text style={{ color: "#9ca3af" }}>
+                    {"  ·  "}AQI {level.range}
+                    {"\n"}
+                  </Text>
+                  {level.note}
+                </>
+              )}
+            </Text>
+          </View>
+
           <View
             style={{
               flexDirection: "row",
-              marginTop: -20,
+              marginTop: 10,
               gap: 6,
               justifyContent: "center",
               alignItems: "center",
@@ -372,7 +481,10 @@ export const AirQualityScore = React.memo(
                   }}
                   numberOfLines={1}
                 >
-                  {p.value} {p.unit}
+                  {noData || p.value === null || !Number.isFinite(p.value)
+                    ? "—"
+                    : p.value}{" "}
+                  {p.unit}
                 </Text>
               </View>
             ))}

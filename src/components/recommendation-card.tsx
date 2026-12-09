@@ -2,7 +2,7 @@ import React from "react";
 import { Text, View } from "react-native";
 import { Path, Svg } from "react-native-svg";
 
-// same palette used in AirQualityScore — keep these in sync
+// palet sama dengan AirQualityScore
 const AQI_LEVELS = [
   { max: 50, label: "Baik", color: "#7FB88F" },
   { max: 100, label: "Sedang", color: "#C9A227" },
@@ -31,8 +31,6 @@ interface RecommendationCardProps {
   recommendation: Recommendation;
 }
 
-// outline warning-triangle icon, matches the reference art style
-// (thin stroke, rounded corners, exclamation mark)
 const WarningTriangleIcon = ({
   size = 22,
   color = "#C97A3D",
@@ -87,7 +85,7 @@ export const RecommendationCard = React.memo(
             width: 48,
             height: 48,
             borderRadius: 24,
-            backgroundColor: `${color}33`, // soft tinted fill
+            backgroundColor: `${color}33`,
             borderWidth: 1.5,
             borderColor: `${color}88`,
             alignItems: "center",
@@ -126,9 +124,6 @@ export const RecommendationCard = React.memo(
 
 RecommendationCard.displayName = "RecommendationCard";
 
-// ─────────────────────────────────────────────────────────────────────────────
-// SECTION WRAPPER — "✨ Rekomendasi" header + list, matching the reference
-// ─────────────────────────────────────────────────────────────────────────────
 interface RecommendationSectionProps {
   recommendations: Recommendation[];
 }

@@ -36,7 +36,7 @@ export default function LoginScreen() {
   const [loading, setLoading] = React.useState(false);
   const [message, setMessage] = React.useState<Message | null>(null);
 
-  // "Ingat Saya" = mengingat email/username yang terakhir dipakai
+  // "Ingat Saya" menyimpan email/username terakhir
   React.useEffect(() => {
     AsyncStorage.getItem(REMEMBER_KEY).then((saved) => {
       if (saved) {
@@ -95,9 +95,7 @@ export default function LoginScreen() {
   return (
     <AuthScreenBackground>
       <SafeAreaView style={{ flex: 1, backgroundColor: "transparent" }}>
-        {/* Android (edge-to-edge) tidak mengecilkan layar saat keyboard muncul, jadi
-            ruang keyboard ditambahkan di sini: isi bisa digulir sampai paling bawah.
-            Saat keyboard ditutup ukurannya kembali seperti biasa. */}
+        {/* Android edge-to-edge: tambah ruang keyboard agar isi bisa digulir */}
         <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
           <ScrollView
             contentContainerStyle={{ paddingHorizontal: 24, paddingBottom: 32 }}

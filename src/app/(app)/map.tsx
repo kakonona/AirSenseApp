@@ -12,6 +12,12 @@ import {
   useMonitoring,
   type MonitoredUser,
 } from "@/hooks/use-device";
+import {
+  ANOMALY_LABEL,
+  MISSING_LABEL,
+  unpackAnomaly,
+  type SensorKey,
+} from "@/lib/sensor-validity";
 import { useTabNavigation } from "@/hooks/use-tab-navigation";
 import React from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
@@ -28,6 +34,7 @@ type Monitored = {
   pm25: number;
   pm10: number;
   co: number;
+  anomaly: SensorKey[];
 };
 
 const CARD_H = 124;
@@ -134,7 +141,7 @@ function BigValue({
   unit,
   label,
 }: {
-  value: number;
+  value: number | string;
   unit: string;
   label: string;
 }) {
@@ -167,7 +174,8 @@ function BigValue({
   );
 }
 
-function HeartMini({ bpm }: { bpm: number }) {
+function HeartMini({ bpm, anomaly }: { bpm: number; anomaly: boolean }) {
+  const label = anomaly ? ANOMALY_LABEL : bpm > 0 ? hrLabel(bpm) : MISSING_LABEL;
   return (
     <View
       style={{
@@ -200,12 +208,13 @@ function HeartMini({ bpm }: { bpm: number }) {
         </Svg>
       </View>
       <MiniHeader label="Detak Jantung" />
-      <BigValue value={bpm} unit="bpm" label={hrLabel(bpm)} />
+      <BigValue value={anomaly || bpm <= 0 ? "—" : bpm} unit="bpm" label={label} />
     </View>
   );
 }
 
-function Spo2Mini({ value }: { value: number }) {
+function Spo2Mini({ value, anomaly }: { value: number; anomaly: boolean }) {
+  const label = anomaly ? ANOMALY_LABEL : value > 0 ? spo2Label(value) : MISSING_LABEL;
   const y = 36 + (100 - value) * 3;
   const water = (yy: number) =>
     `M 0 ${yy} C 25 ${yy - 8}, 40 ${yy + 8}, 60 ${yy} S 90 ${yy - 8}, 100 ${yy} L 100 100 L 0 100 Z`;
@@ -236,7 +245,7 @@ function Spo2Mini({ value }: { value: number }) {
         </Svg>
       </View>
       <MiniHeader label="SPO2" />
-      <BigValue value={value} unit="%" label={spo2Label(value)} />
+      <BigValue value={anomaly || value <= 0 ? "—" : value} unit="%" label={label} />
     </View>
   );
 }
@@ -270,14 +279,14 @@ function AqiMini({ u }: { u: Monitored }) {
         </Text>
         <View
           style={{
-            backgroundColor: aqiColor(u.aqi),
+            backgroundColor: u.anomaly.includes("AQI") ? "#E5E7EB" : aqiColor(u.aqi),
             borderRadius: 10,
             paddingHorizontal: 9,
             paddingVertical: 2,
           }}
         >
           <Text style={{ fontSize: 11, fontWeight: "700", color: "#374151" }}>
-            {u.aqi}
+            {u.anomaly.includes("AQI") ? "Anomali" : u.aqi >= 500 ? "500+" : u.aqi}
           </Text>
         </View>
       </View>
@@ -378,8 +387,8 @@ function UserCard({ u }: { u: Monitored }) {
           gap: 8,
         }}
       >
-        <HeartMini bpm={u.bpm} />
-        <Spo2Mini value={u.spo2} />
+        <HeartMini bpm={u.bpm} anomaly={u.anomaly.includes("BPM")} />
+        <Spo2Mini value={u.spo2} anomaly={u.anomaly.includes("SpO2")} />
         <AqiMini u={u} />
       </View>
     </View>
@@ -401,6 +410,7 @@ function MonitoredItem({ m }: { m: MonitoredUser }) {
         pm25: d.pm25,
         pm10: d.pm10 ?? 0,
         co: d.co,
+        anomaly: unpackAnomaly(d.sensor_anomaly),
       }}
     />
   );

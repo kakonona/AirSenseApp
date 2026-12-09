@@ -5,7 +5,7 @@
 
 struct Bp { int cLo, cHi, iLo, iHi; };
 
-// Breakpoint dalam persepuluhan (x10). Sumber: EPA TAD AQI. Verifikasi sebelum disitasi.
+// Breakpoint x10, EPA AQI.
 static const Bp BP_PM25[] = {
   {0,    90,   0,   50},
   {91,   354,  51,  100},

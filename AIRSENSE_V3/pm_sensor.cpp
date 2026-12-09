@@ -9,12 +9,11 @@ float pm2_5 = NAN, pm10 = NAN;
 bool  pmObstructed = false;
 static bool pmIsOpen = false;
 
-// Pembacaan segar berturut-turut sejak sensor (re)start; 0 saat tertutup.
-// Sampel awal setelah bangun belum stabil, jadi tidak dipakai untuk NowCast / penentu selesai.
+// Sampel awal setelah (re)start belum stabil, tidak dipakai NowCast.
 #define PM_SETTLE_READS 10
 static int pmFresh = 0;
 
-// Bucket per jam di RTC memory (bertahan lewat deep sleep). indeks 0 = jam terbaru
+// bucket per jam di RTC, indeks 0 = jam terbaru
 static RTC_DATA_ATTR float    h25[NC_HOURS], h10[NC_HOURS];
 RTC_DATA_ATTR int             hFilled = 0;
 static RTC_DATA_ATTR double   hSum25 = 0, hSum10 = 0;
@@ -51,7 +50,7 @@ void pmReset() {
 
 void pollPM() {
   if (!pmIsOpen) return;
-  float pm1Unused, b, c;           // library butuh 3 pointer; PM1 tidak dipakai
+  float pm1Unused, b, c;           // PM1 tidak dipakai
   if (pmSensor.getBmv080Data(&pm1Unused, &b, &c)) {
     pm2_5 = b; pm10 = c;
     pmObstructed = pmSensor.ifObstructed();

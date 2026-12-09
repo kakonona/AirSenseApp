@@ -1,12 +1,7 @@
 import { app, auth } from "@/lib/firebase";
 import { Timestamp } from "firebase/firestore";
 
-// ── Tulis ke Firestore lewat REST (commit) ───────────────────────────────────
-// Semua TULISAN aplikasi lewat sini, bukan lewat setDoc/updateDoc SDK. Alasannya:
-// SDK mengirim tulisan lewat koneksi stream dan MENGIRIM ULANG sendiri bila balasan
-// server tidak sampai ke HP. Di jaringan yang bermasalah, dokumen yang sama bisa terkirim
-// ribuan kali dan menghabiskan kuota tulis harian. REST = satu permintaan, satu jawaban
-// pasti, tidak ada kirim ulang otomatis.
+// Semua tulisan lewat REST, bukan SDK: SDK mengirim ulang sendiri dan bisa menghabiskan kuota tulis.
 
 const PROJECT_ID = app.options.projectId ?? "";
 const DOCS_ROOT = `projects/${PROJECT_ID}/databases/(default)/documents`;
@@ -17,8 +12,7 @@ const WRITE_TIMEOUT_MS = 20_000;
 export type RestWrite = Record<string, unknown>;
 export type CommitResult =
   | { ok: true }
-  // status 0 = tidak ada jawaban. timedOut = permintaan sempat terkirim tapi jawabannya
-  // tidak datang, jadi tulisan itu MUNGKIN sudah diterapkan server.
+  // status 0 = tidak ada jawaban; timedOut = tulisan mungkin sudah diterapkan server
   | { ok: false; status: number; message: string; timedOut: boolean };
 
 // Timestamp yang disimpan di antrean offline (JSON) berbentuk { __ts: ms }
@@ -59,9 +53,8 @@ const fieldPath = (name: string) =>
 
 const docName = (path: string[]) => `${DOCS_ROOT}/${path.join("/")}`;
 
-// setDoc: menimpa seluruh dokumen. merge = hanya field yang dikirim yang ditimpa.
-// serverTimeFields = field yang diisi jam server Firestore saat tulisan diterapkan
-// (serverTimestamp); ikut dalam tulisan yang sama, tidak menambah kuota.
+// merge: hanya field yang dikirim yang ditimpa
+// serverTimeFields diisi jam server (serverTimestamp)
 export function setWrite(
   path: string[],
   data: Record<string, unknown>,
@@ -82,7 +75,6 @@ export function setWrite(
   };
 }
 
-// updateDoc: mengubah field tertentu; gagal bila dokumennya belum ada.
 export function updateWrite(path: string[], data: Record<string, unknown>): RestWrite {
   return {
     update: { name: docName(path), fields: restFields(data) },
@@ -91,7 +83,6 @@ export function updateWrite(path: string[], data: Record<string, unknown>): Rest
   };
 }
 
-// deleteDoc
 export function deleteWrite(path: string[]): RestWrite {
   return { delete: docName(path) };
 }
@@ -149,7 +140,7 @@ export function idToken(timeoutMs = TOKEN_TIMEOUT_MS): Promise<string> {
   });
 }
 
-// Kode error disamakan dengan kode Firestore SDK supaya layar yang sudah ada tetap cocok.
+// kode error disamakan dengan Firestore SDK
 export class FirestoreWriteError extends Error {
   constructor(
     readonly code: string,
@@ -178,9 +169,7 @@ function writeError(result: { status: number; message: string }) {
   }
 }
 
-// Tulis langsung (aksi pengguna: daftar, tambah / terima / hapus kontak). Semua tulisan
-// dalam satu panggilan diterapkan bersama. Tidak ada kirim ulang otomatis: bila gagal,
-// error dilempar dan pengguna yang mengulang.
+// Tulis langsung untuk aksi pengguna; tanpa kirim ulang otomatis.
 export async function writeNow(...writes: RestWrite[]): Promise<void> {
   let token: string;
   try {

@@ -6,31 +6,28 @@
 #include "heartRate.h"
 
 #ifndef INT_PIN
-#define INT_PIN 6                // MAX30102 INT (open-drain, aktif LOW) -> IO6
+#define INT_PIN 6                // INT open-drain, aktif LOW
 #endif
 
-#define BUFFER_LEN  100          // dibatasi library Maxim
+#define BUFFER_LEN  100
 #define DECIM       4            // 100 sps -> 25 sps untuk algoritma SpO2
-#define SPO2_STEP   25           // hitung SpO2 tiap 25 sampel baru (1 detik)
+#define SPO2_STEP   25
 #define IR_MIN      50000        // di bawah ini = tidak ada jari
 #define IR_MAX      250000       // di atas ini = saturasi ADC
-#define SETTLE_MS   3000         // abaikan beat 3 detik pertama setelah jari terdeteksi
+#define SETTLE_MS   3000         // abaikan beat 3 s pertama
 #define MED_N       5
-#define HR_JUMP     20           // tolak lompatan HR > 20 bpm dari nilai terfilter
+#define HR_JUMP     20
 #define MAX_REJECT  5
 
-// ---- Standby (sensor dimatikan saat tidak ada jari) ----
-#define NOFINGER_SLEEP_SAMPLES 300     // 300 sampel @100 sps = 3 detik tanpa jari -> matikan sensor
-#define PROBE_PERIOD_MS        1000    // saat standby, cek jari tiap 1 detik (jendela ukur cuma 30 dtk)
-#define PROBE_SAMPLES          2       // sampel ke-1 dibuang (settling), sampel ke-2 dinilai
-#define PROBE_TIMEOUT_MS       100     // batas tunggu INT turun
+#define NOFINGER_SLEEP_SAMPLES 300     // 3 s tanpa jari: sensor dimatikan
+#define PROBE_PERIOD_MS        1000    // cek jari tiap 1 s saat standby
+#define PROBE_SAMPLES          2       // sampel pertama dibuang
+#define PROBE_TIMEOUT_MS       100
 
-// ---------- Data publik (dibaca display, power, alert, .ino) ----------
 int  heartRate     = 0;
 int  spo2          = 0;
 bool fingerPresent = false;
 
-// ---------- Median filter kecil ----------
 struct MedianFilter {
   int32_t v[MED_N];
   byte n = 0, idx = 0;
@@ -56,7 +53,6 @@ struct MedianFilter {
   }
 };
 
-// ---------- State (semua static agar tidak bentrok dengan modul lain) ----------
 static MAX30105 particleSensor;
 static bool     hrReady = false;
 
@@ -94,9 +90,8 @@ static void resetAll() {
   hrReject = 0; saturated = false;
 }
 
-// ---------- Standby: matikan / probe / bangun ----------
 static void enterStandby() {
-  particleSensor.shutDown();           // konfigurasi tetap tersimpan di register
+  particleSensor.shutDown();
   resetAll();
   fingerOn = false;
   noFingerSamples = 0;
@@ -107,10 +102,10 @@ static void enterStandby() {
 }
 
 static void startProbe() {
-  particleSensor.getINT1();            // bersihkan INT lama supaya pin kembali HIGH
+  particleSensor.getINT1();
   particleSensor.getINT2();
-  particleSensor.enableDATARDY();      // INT turun tiap ada sampel baru (PPG_RDY)
-  particleSensor.clearFIFO();          // saat masih shutdown, tidak ada sampel masuk
+  particleSensor.enableDATARDY();
+  particleSensor.clearFIFO();
   particleSensor.wakeUp();
   probeSamples = 0;
   probeStart = millis();
@@ -118,7 +113,7 @@ static void startProbe() {
 }
 
 static void finishProbe(bool finger) {
-  particleSensor.disableDATARDY();     // mode aktif membaca FIFO langsung, INT tidak dipakai
+  particleSensor.disableDATARDY();
   particleSensor.getINT1();
   if (finger) {
     particleSensor.clearFIFO();
@@ -142,7 +137,7 @@ static void handleProbe() {
   if (intLow) {
     intMissCount = 0;
   } else if (++intMissCount == 3) {
-    // Fallback: tetap baca FIFO lewat I2C supaya deteksi jari tidak mati total.
+    // fallback bila INT tidak turun: tetap baca FIFO
     Serial.printf("[HR] PERINGATAN: INT (IO%d) tidak pernah turun. Cek kabel INT / pull-up.\n", INT_PIN);
   }
 
@@ -153,16 +148,15 @@ static void handleProbe() {
     particleSensor.nextSample();
     got = true;
   }
-  particleSensor.getINT1();            // lepaskan INT
+  particleSensor.getINT1();
 
-  if (intLow && ++probeSamples < PROBE_SAMPLES) return;   // tunggu sampel berikutnya
+  if (intLow && ++probeSamples < PROBE_SAMPLES) return;
   finishProbe(got && probeIr >= IR_MIN);
 }
 
-// ---------- HR dari checkForBeat ----------
 static void acceptHr(float bpm) {
   if (hrInit && fabs(bpm - hrEma) > HR_JUMP) {
-    if (++hrReject >= MAX_REJECT) {      // lompatan berulang = kondisi memang berubah
+    if (++hrReject >= MAX_REJECT) {      // lompatan berulang: kondisi memang berubah
       hrMed.reset(); hrInit = false; hrReject = 0;
     }
     return;
@@ -176,7 +170,6 @@ static void acceptHr(float bpm) {
   }
 }
 
-// ---------- SpO2 dari algoritma Maxim ----------
 static void computeSpo2() {
   uint32_t irMax = 0;
   for (byte i = 0; i < BUFFER_LEN; i++) if (irBuf[i] > irMax) irMax = irBuf[i];
@@ -196,7 +189,6 @@ static void computeSpo2() {
   }
 }
 
-// ---------- Proses tiap sampel 100 sps ----------
 static void processSample(uint32_t ir, uint32_t red) {
   if (ir < IR_MIN) {
     if (noFingerSamples < 0xFFFF) noFingerSamples++;
@@ -210,7 +202,7 @@ static void processSample(uint32_t ir, uint32_t red) {
     resetAll();
   }
 
-  // HR: wajib dipanggil di setiap sampel agar filter internalnya konsisten
+  // checkForBeat harus dipanggil tiap sampel
   if (checkForBeat(ir) && (millis() - fingerSince > SETTLE_MS)) {
     unsigned long now = millis();
     if (lastBeat > 0) {
@@ -220,7 +212,7 @@ static void processSample(uint32_t ir, uint32_t red) {
     lastBeat = now;
   }
 
-  // SpO2: decimasi 4 sampel -> 1 sampel (25 sps)
+  // desimasi 4:1 (25 sps)
   irAcc += ir; redAcc += red;
   if (++accN < DECIM) return;
   uint32_t irAvg = irAcc / DECIM, redAvg = redAcc / DECIM;
@@ -244,9 +236,8 @@ static void processSample(uint32_t ir, uint32_t red) {
   }
 }
 
-// ---------- Publikasi ke variabel global ----------
 static void publish() {
-  if (sensorMode == MODE_PAUSED) {     // tidur siklus: heartRate/spo2 = hasil terakhir
+  if (sensorMode == MODE_PAUSED) {     // tidur siklus: nilai terakhir dipertahankan
     fingerPresent = false;
     return;
   }
@@ -256,9 +247,8 @@ static void publish() {
   spo2      = (live && spo2Init) ? (int)roundf(spo2Ema) : 0;
 }
 
-// ---------- API ----------
 bool hrBegin() {
-  pinMode(INT_PIN, INPUT_PULLUP);      // INT open-drain aktif LOW
+  pinMode(INT_PIN, INPUT_PULLUP);
 
   if (!particleSensor.begin(Wire, I2C_SPEED_FAST)) {
     Serial.println("[HR] MAX30102 tidak terdeteksi (cek kabel SDA/SCL, alamat 0x57)");
@@ -266,20 +256,19 @@ bool hrBegin() {
     return false;
   }
 
-  byte ledBrightness = 60;    // target IR sekitar 80000-200000
+  byte ledBrightness = 60;
   byte sampleAverage = 4;
-  byte ledMode       = 2;     // Red + IR
+  byte ledMode       = 2;
   int  sampleRate    = 400;   // 400 / 4 = 100 sps efektif
   int  pulseWidth    = 411;
   int  adcRange      = 4096;
 
   particleSensor.setup(ledBrightness, sampleAverage, ledMode, sampleRate, pulseWidth, adcRange);
 
-  // Mode aktif membaca FIFO langsung; INT hanya dipakai saat probe standby.
   particleSensor.disableAFULL();
   particleSensor.disableDATARDY();
   particleSensor.disableALCOVF();
-  particleSensor.getINT1();            // bersihkan flag PWR_RDY sisa power-up
+  particleSensor.getINT1();
   particleSensor.getINT2();
 
   resetAll();
@@ -327,20 +316,18 @@ int hrState() {
   return 2;                                                 // MENGUKUR...
 }
 
-// Sensor sudah standby sendiri saat tidak ada jari, dan probe tetap jalan
-// supaya jari bisa membangunkan layar (lihat power.cpp). Jadi tidak dimatikan total.
+// Tidak dimatikan total: probe tetap jalan saat standby.
 void hrSleep() {
   if (hrReady && sensorMode == MODE_ACTIVE && !fingerOn) enterStandby();
 }
 
 void hrWake() {
-  if (hrReady && sensorMode == MODE_STANDBY_SLEEP) nextProbe = millis();   // probe sekarang
+  if (hrReady && sensorMode == MODE_STANDBY_SLEEP) nextProbe = millis();
 }
 
-// ---------- Tidur siklus (dipanggil cycle.cpp) ----------
 void hrPause() {
   if (!hrReady || sensorMode == MODE_PAUSED) return;
-  if (sensorMode == MODE_STANDBY_PROBE) {      // batalkan probe yang sedang berjalan
+  if (sensorMode == MODE_STANDBY_PROBE) {
     particleSensor.disableDATARDY();
     particleSensor.getINT1();
   }
@@ -349,19 +336,19 @@ void hrPause() {
   fingerOn = false;
   noFingerSamples = 0;
   sensorMode = MODE_PAUSED;
-  fingerPresent = false;                       // heartRate/spo2 sengaja dibiarkan (hasil terakhir)
+  fingerPresent = false;
 }
 
 void hrResume() {
   if (!hrReady || sensorMode != MODE_PAUSED) return;
   particleSensor.getINT1();
   particleSensor.getINT2();
-  particleSensor.clearFIFO();                  // urutan sama seperti startProbe(): clear lalu wakeUp
+  particleSensor.clearFIFO();
   particleSensor.wakeUp();
   resetAll();
   fingerOn = false;
   noFingerSamples = 0;
   sensorMode = MODE_ACTIVE;
-  heartRate = 0;                               // jendela baru: hasil lama dikosongkan
+  heartRate = 0;
   spo2 = 0;
 }

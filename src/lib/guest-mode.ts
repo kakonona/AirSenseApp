@@ -2,10 +2,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Notifications from "expo-notifications";
 import React from "react";
 
-// ── Mode tamu (Kontak Darurat tanpa akun) ────────────────────────────────────
-// Semua disimpan di HP saja (AsyncStorage): siapa yang dipantau dan peringatan yang
-// pernah masuk. Tidak ada baca/tulis Firestore. Notifikasinya sendiri dikirim FCM ke
-// sistem Android, jadi tetap muncul walau aplikasi ditutup atau berada di halaman awal.
+// Mode tamu: semua disimpan di HP, tanpa Firestore. Notifikasi datang lewat FCM.
 
 export type GuestOwner = {
   inviteId: string;
@@ -70,7 +67,7 @@ export async function removeGuestOwner(inviteId: string) {
   await load();
   const owner = state.owners.find((o) => o.inviteId === inviteId);
   const owners = state.owners.filter((o) => o.inviteId !== inviteId);
-  // Peringatan dari pemilik itu ikut dihapus (nama dipakai karena hanya itu yang dikirim FCM)
+  // dicocokkan lewat nama, satu-satunya yang dikirim FCM
   const stillWatched = new Set(owners.map((o) => o.ownerName));
   const alerts = owner
     ? state.alerts.filter((a) => a.ownerName !== owner.ownerName || stillWatched.has(a.ownerName))
@@ -83,7 +80,7 @@ export async function getGuestState() {
   return state;
 }
 
-// Catat peringatan untuk tamu dari data notifikasi FCM. Diabaikan bila bukan untuk tamu.
+// catat peringatan tamu dari data FCM
 export async function recordGuestAlert(data: Record<string, unknown> | undefined) {
   if (!data || data.url !== "/emergency-alert" || data.recipientType !== "guest") return;
   const params: Record<string, string> = {};
@@ -112,8 +109,7 @@ export async function recordGuestAlert(data: Record<string, unknown> | undefined
   await save({ ...state, alerts });
 }
 
-// Peringatan yang masuk saat aplikasi tertutup masih ada di panel notifikasi -> catat
-// saat aplikasi dibuka.
+// peringatan yang masuk saat app tertutup dicatat saat app dibuka
 export async function collectPresentedGuestAlerts() {
   try {
     const presented = await Notifications.getPresentedNotificationsAsync();

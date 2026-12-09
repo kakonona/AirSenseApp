@@ -1,14 +1,12 @@
 export interface Env {
   FIREBASE_PROJECT_ID: string;
   GOOGLE_SERVICE_ACCOUNT: string;
-  // Opsional: key gratis dari geoapify.com untuk gambar peta di notifikasi
+  // Opsional: key geoapify untuk gambar peta di notifikasi
   GEOAPIFY_API_KEY?: string;
-  // Alamat publik API (mis. proxy Vercel). Dipakai untuk link undangan & gambar peta,
-  // karena *.workers.dev diblokir sebagian operator seluler.
+  // Proxy publik (Vercel): *.workers.dev diblokir sebagian operator seluler.
   PUBLIC_BASE_URL?: string;
 }
 
-// Alamat yang dibuka HP pengguna: proxy publik bila diatur, kalau tidak alamat Worker ini
 function publicOrigin(request: Request, env: Env) {
   const configured = env.PUBLIC_BASE_URL?.trim().replace(/\/+$/, "");
   return configured || new URL(request.url).origin;
@@ -509,10 +507,7 @@ async function readBody(request: Request): Promise<JsonMap> {
   return body as JsonMap;
 }
 
-// APK lama memanggil registerPushToken berulang-ulang tanpa henti (putaran event token
-// expo-notifications). Tiap panggilan = 1 tulisan Firestore, sehingga kuota harian habis.
-// Token yang sama untuk akun yang sama cukup ditulis sekali per 6 jam; pengecekan ini di
-// memori Worker sehingga tidak memakai kuota baca/tulis Firestore sama sekali.
+// Token yang sama cukup ditulis sekali per 6 jam (dicek di memori, tanpa kuota Firestore).
 const PUSH_TOKEN_REWRITE_MS = 6 * 60 * 60 * 1000;
 const recentPushTokens = new Map<string, number>();
 
@@ -524,9 +519,7 @@ async function registerPushToken(request: Request, env: Env) {
   const key = `${uid}/${tokenId}`;
   const now = Date.now();
   const last = recentPushTokens.get(key);
-  // fresh = APK baru, pendaftaran pertama sesi ini (APK sudah menyaring kiriman ulang
-  // sendiri). Wajib ditulis: token bisa baru saja dihapus saat logout, sementara catatan
-  // memori di instance Worker lain masih menganggapnya tersimpan.
+  // fresh: wajib ditulis, token mungkin baru dihapus saat logout.
   if (body.fresh !== true && last !== undefined && now - last < PUSH_TOKEN_REWRITE_MS) {
     return { registered: true };
   }
@@ -550,9 +543,7 @@ async function registerPushToken(request: Request, env: Env) {
   return { registered: true };
 }
 
-// Logout: HP ini berhenti menerima notifikasi untuk akun tersebut (1 hapus Firestore).
-// Tanpa ini token tetap terdaftar di akun lama, sehingga HP yang sama sebagai tamu
-// menerima notifikasi bertipe "registered" dan kartu tamu tidak ikut ter-update.
+// Logout: hapus token agar HP ini berhenti menerima notifikasi akun tersebut.
 async function unregisterPushToken(request: Request, env: Env) {
   const uid = await verifyFirebaseToken(request, env.FIREBASE_PROJECT_ID);
   const body = await readBody(request);
@@ -580,7 +571,7 @@ async function createInvitation(request: Request, env: Env) {
     expires_at: asTimestamp(now + 24 * 60 * 60 * 1000),
     used: false,
   });
-  // Link https agar bisa diklik di WhatsApp/SMS; halaman ini lalu membuka aplikasi.
+  // link https agar bisa diklik di WhatsApp/SMS
   return { inviteId, link: `${publicOrigin(request, env)}/invite/${inviteId}` };
 }
 
@@ -598,7 +589,7 @@ async function acceptGuestInvitation(request: Request, env: Env) {
   const invitation = await getDocument(env, `invitations/${inviteId}`);
   if (!invitation) throw new ApiError("Undangan tidak ditemukan.", 404);
   const data = unfields(invitation.fields);
-  // Nama pemilik untuk kartu "Mode tamu" di HP tamu (dokumen undangan sudah dibaca)
+  // nama pemilik untuk kartu mode tamu
   const inviterName =
     typeof data.inviter_name === "string" && data.inviter_name
       ? data.inviter_name
@@ -660,9 +651,7 @@ async function acceptGuestInvitation(request: Request, env: Env) {
   return { accepted: true, contactId, inviterName };
 }
 
-// Tamu berhenti menjadi Kontak Darurat dari HP-nya sendiri. Tamu tidak punya akun, jadi
-// kepemilikan dibuktikan dengan token FCM HP yang dulu dipakai menerima undangan.
-// Biaya: 1 baca (undangan) + 1 hapus (kontak).
+// Tamu tanpa akun: kepemilikan dibuktikan dengan token FCM saat menerima undangan.
 async function leaveGuestInvitation(request: Request, env: Env) {
   const body = await readBody(request);
   const inviteId = requiredString(body.inviteId, "inviteId", 128);
@@ -760,7 +749,6 @@ function isAlertParameter(value: unknown): value is AlertParameter {
   return value === "SpO2" || value === "BPM" || value === "AQI";
 }
 
-// Teks untuk kontak darurat: menyebut siapa yang sedang dalam kondisi tersebut
 function alertCopy(
   parameter: AlertParameter,
   value: number,
@@ -790,7 +778,7 @@ function alertCopy(
 const APP_SCHEME = "airsenseapp";
 const ANDROID_PACKAGE = "com.naufal.airsense";
 
-// Halaman pendarat link undangan: membuka aplikasi AirSense di layar terima undangan
+// halaman pendarat link undangan
 function invitePage(inviteId: string) {
   const deep = `${APP_SCHEME}://invite/${inviteId}`;
   const intent = `intent://invite/${inviteId}#Intent;scheme=${APP_SCHEME};package=${ANDROID_PACKAGE};end`;
@@ -823,8 +811,7 @@ setTimeout(function(){location.href=target},300);
 
 type FcmResult = "sent" | "invalid_token" | "retry";
 
-// FCM v1: UNREGISTERED / token tidak valid = permanen (token basi, app di-uninstall).
-// Token seperti ini tidak boleh membuat alert dicoba ulang terus-menerus.
+// UNREGISTERED / token tidak valid bersifat permanen: jangan dicoba ulang.
 async function sendFcm(env: Env, token: string, message: JsonMap): Promise<FcmResult> {
   const response = await fetch(
     `https://fcm.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/messages:send`,
@@ -858,7 +845,6 @@ async function deleteDocument(env: Env, path: string) {
   }
 }
 
-// ── PETA (OpenStreetMap) ─────────────────────────────────────────────────────
 const MAP_USER_AGENT = "AirSenseAlertApi/1.0 (+https://github.com/; wearable emergency alerts)";
 
 function parseCoordinate(url: URL) {
@@ -892,7 +878,7 @@ async function cachedImage(cacheKey: string, load: () => Promise<Response>) {
   return response;
 }
 
-// Gambar peta + pin untuk notifikasi (butuh GEOAPIFY_API_KEY, gratis 3000 gambar/hari)
+// gambar peta untuk notifikasi (butuh GEOAPIFY_API_KEY)
 async function staticMap(url: URL, env: Env) {
   if (!env.GEOAPIFY_API_KEY) throw new ApiError("Peta statis belum dikonfigurasi.", 404);
   const { lat, lon } = parseCoordinate(url);
@@ -910,7 +896,7 @@ async function staticMap(url: URL, env: Env) {
   });
 }
 
-// Proxy tile OSM (dipakai layar detail di aplikasi; tanpa API key)
+// proxy tile OSM untuk layar detail
 async function osmTile(url: URL, match: RegExpMatchArray) {
   const z = Number(match[1]);
   const x = Number(match[2]);
@@ -936,9 +922,7 @@ async function reportEmergencyAlert(request: Request, env: Env) {
   const { parameter, value, status, location, sequence, timestampMs } =
     validateAlert(body);
   const alertPath = `profile/${uid}/notifications/${eventId}`;
-  // Catatan alert di Firestore hanya pembukuan (riwayat + anti-dobel). Bila Firestore
-  // menolak tulisan (mis. kuota harian paket gratis habis), push ke kontak darurat
-  // TETAP dikirim: keselamatan tidak boleh bergantung pada kuota database.
+  // Push tetap dikirim walau Firestore menolak tulisan (mis. kuota habis).
   let alertDocument = await getDocument(env, alertPath);
   if (!alertDocument) {
     const created = await createDocument(env, `profile/${uid}/notifications`, eventId, {
@@ -1106,7 +1090,6 @@ async function reportEmergencyAlert(request: Request, env: Env) {
       }
     }),
   );
-  // Riwayat notifikasi di akun kontak terdaftar (isi sama dengan push yang diterima).
   // createDocument idempoten: percobaan ulang tidak membuat dokumen dobel.
   {
     await Promise.all(
@@ -1170,8 +1153,7 @@ async function reportEmergencyAlert(request: Request, env: Env) {
       return false;
     },
   );
-  // Tanpa catatan pengiriman, percobaan ulang akan mengirim dobel ke penerima yang sudah
-  // menerima -> hanya minta coba ulang bila status pengiriman berhasil dicatat.
+  // coba ulang hanya bila status pengiriman tercatat, agar tidak dobel
   if (failed > 0 && (recorded || sent === 0)) {
     throw new ApiError("Beberapa push belum terkirim; alert akan dicoba ulang.", 503);
   }

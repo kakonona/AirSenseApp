@@ -63,13 +63,12 @@ function RootNavigator() {
     return () => subscription.remove();
   }, [router]);
 
-  // Mode tamu: catat peringatan ke daftar di HP (yang masuk saat app terbuka, dan yang
-  // masih ada di panel notifikasi saat app dibuka). Tanpa Firestore.
+  // Mode tamu: catat peringatan ke daftar lokal (tanpa Firestore).
   React.useEffect(() => {
     void collectPresentedGuestAlerts();
     const received = Notifications.addNotificationReceivedListener((n) => {
       const data = n.request.content.data;
-      // [PERF] hanya push FCM untuk kontak darurat (notifikasi lokal pemilik = "owner")
+      // push FCM hanya untuk kontak darurat; notifikasi pemilik dibuat lokal
       if (
         data &&
         data.url === "/emergency-alert" &&
@@ -93,7 +92,7 @@ function RootNavigator() {
     };
   }, []);
 
-  // Sinkron data yang tersimpan di HP saat offline (tiap 1 jam / saat internet kembali)
+  // sinkron data offline (tiap 1 jam dan saat internet kembali)
   React.useEffect(() => {
     if (initializing || !user) return;
     return startOfflineSync();
@@ -101,7 +100,6 @@ function RootNavigator() {
 
   React.useEffect(() => {
     if (initializing || !user || user.isAnonymous) return;
-    // Dicoba ulang otomatis sampai berhasil (mis. app dibuka saat belum ada internet)
     const stopRegistration = startPushRegistration((message) => {
       Alert.alert("Notifikasi kontak belum aktif", message);
     });
@@ -182,7 +180,7 @@ export default function RootLayout() {
     );
   }
 
-  // Varian Playground: hanya Home yang nilainya diatur manual (tanpa login/Firebase/BLE)
+  // Playground: Home dengan nilai manual
   if (IS_PLAYGROUND) {
     return (
       <SafeAreaLayout>

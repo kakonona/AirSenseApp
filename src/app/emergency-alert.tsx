@@ -1,5 +1,6 @@
 import { OsmMap } from "@/components/osm-map";
 import { useDevice } from "@/hooks/use-device";
+import { unpackAnomaly, type SensorKey } from "@/lib/sensor-validity";
 import { useLocalSearchParams } from "expo-router";
 import React from "react";
 import {
@@ -66,6 +67,9 @@ export default function EmergencyAlertScreen() {
   const { device } = useDevice(
     recipientType === "registered" ? targetUid : null,
   );
+  const anomaly = unpackAnomaly(device?.sensor_anomaly);
+  const shown = (key: SensorKey, v: number) =>
+    anomaly.includes(key) ? "Anomali" : v > 0 ? v : "—";
   const parameter = first(params.parameter) ?? "Kondisi sensor";
   const value = first(params.value) ?? "—";
   const status = first(params.status);
@@ -122,9 +126,9 @@ export default function EmergencyAlertScreen() {
               Status langsung pengemudi
             </Text>
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
-              <Metric label="SpO₂" value={device.spo2} unit="%" />
-              <Metric label="Denyut jantung" value={device.bpm} unit="BPM" />
-              <Metric label="AQI" value={device.aqi} unit="" />
+              <Metric label="SpO₂" value={shown("SpO2", device.spo2)} unit="%" />
+              <Metric label="Denyut jantung" value={shown("BPM", device.bpm)} unit="BPM" />
+              <Metric label="AQI" value={shown("AQI", device.aqi)} unit="" />
             </View>
           </View>
         ) : (

@@ -4,20 +4,8 @@ import { commitWrites, idToken, setWrite, type CommitResult } from "@/lib/firest
 import { Timestamp } from "firebase/firestore";
 import { AppState } from "react-native";
 
-// ── Antrean tulis Firestore yang tahan offline ───────────────────────────────
-// Setiap tulisan riwayat / notifikasi disimpan dulu di HP (AsyncStorage), baru dikirim.
-// Bila HP tanpa sinyal, data tetap aman di HP dan disinkronkan:
-//  - tiap 1 jam secara otomatis,
-//  - segera setelah internet kembali (dicoba tiap 1 menit selama antrean berisi),
-//  - saat aplikasi kembali dibuka,
-//  - setiap ada data baru masuk.
-//
-// Pengiriman memakai Firestore REST (lihat firestore-rest.ts), bukan setDoc SDK.
-//
-// Satu HP bisa dipakai bergantian oleh beberapa akun. Tiap data di antrean mencatat
-// pemiliknya (path = profile/{uid}/...), dan HANYA data milik akun yang sedang login yang
-// dihitung, ditampilkan, dan dikirim. Data akun lain tetap tersimpan di HP dan baru
-// tersinkron saat pemiliknya login lagi; tidak pernah masuk ke akun orang lain.
+// Antrean tulis Firestore: disimpan di HP dulu, lalu dikirim tiap jam, saat online lagi, saat app dibuka, dan saat ada data baru.
+// Hanya data milik akun yang sedang login yang dihitung dan dikirim.
 
 type Encoded = unknown; // Timestamp disimpan sebagai { __ts: ms }
 export type QueuedWrite = {
@@ -27,28 +15,27 @@ export type QueuedWrite = {
   merge: boolean;
   queuedAt: number;
   attempts?: number; // berapa kali ditolak Firestore
-  syncedAt?: number; // jam HP saat Firestore mengonfirmasi tulisan (hanya di memori)
+  syncedAt?: number;
 };
 
 export type SyncState = {
-  pending: number; // jumlah data akun ini di HP yang belum tersinkron
+  pending: number;
   syncing: boolean;
-  lastError: string | null; // alasan sinkron terakhir gagal (null = tidak ada masalah)
+  lastError: string | null;
   lastSyncAt: number | null;
 };
 
 const STORAGE_KEY = "airsense:offline-writes:v1";
-const SYNC_INTERVAL_MS = 60 * 60_000; // sinkron otomatis tiap 1 jam
-const RETRY_INTERVAL_MS = 60_000; // coba lagi tiap 1 menit selama ada antrean
+const SYNC_INTERVAL_MS = 60 * 60_000;
+const RETRY_INTERVAL_MS = 60_000;
 const TIMEOUT_BACKOFF_MAX_MS = 30 * 60_000;
 const CHUNK = 40; // dokumen per permintaan commit
 const MAX_REJECTS = 5; // ditolak sebanyak ini -> dibuang agar tidak menyumbat antrean
 const MAX_QUEUE = 5_000;
-const MAX_RECENT = 1_500; // dokumen yang baru tersinkron, diingat selama app berjalan
+const MAX_RECENT = 1_500;
 
 let queue: QueuedWrite[] | null = null;
-// Dokumen yang sudah terkirim pada sesi ini. Layar riwayat memakainya supaya tidak perlu
-// membaca ulang Firestore tiap ada data baru (menghemat kuota baca harian).
+// terkirim pada sesi ini, dipakai layar riwayat tanpa baca ulang Firestore
 const recent: QueuedWrite[] = [];
 let loading: Promise<QueuedWrite[]> | null = null;
 let flushing: Promise<number> | null = null;
@@ -58,9 +45,7 @@ let state: SyncState = { pending: 0, syncing: false, lastError: null, lastSyncAt
 const pendingListeners = new Set<(pending: number) => void>();
 const stateListeners = new Set<(state: SyncState) => void>();
 
-// Permintaan yang jawabannya tidak datang (timeout) mungkin sudah diterapkan server.
-// Mengulangnya tiap menit berarti menulis dokumen yang sama berkali-kali (memakan kuota),
-// jadi percobaan otomatis berikutnya dijarangkan: 2, 4, 8, 16, lalu tiap 30 menit.
+// Timeout: tulisan mungkin sudah diterapkan, jadi percobaan otomatis dijarangkan.
 let timeoutStreak = 0;
 let autoBlockedUntil = 0;
 
@@ -70,7 +55,6 @@ function noteAnswer(result: CommitResult) {
     autoBlockedUntil =
       Date.now() + Math.min(TIMEOUT_BACKOFF_MAX_MS, RETRY_INTERVAL_MS * 2 ** timeoutStreak);
   } else if (result.ok || result.status !== 0) {
-    // server menjawab dengan pasti (berhasil / ditolak) -> tidak ada risiko tulisan dobel
     timeoutStreak = 0;
     autoBlockedUntil = 0;
   }
@@ -85,7 +69,6 @@ function setState(patch: Partial<SyncState>) {
 
 const isOwn = (item: QueuedWrite, uid: string | undefined) => !!uid && item.path[1] === uid;
 
-// Jumlah data di antrean milik akun yang sedang login
 function ownCount() {
   const uid = auth.currentUser?.uid;
   return (queue ?? []).filter((item) => isOwn(item, uid)).length;
@@ -117,13 +100,11 @@ function decode(value: Encoded): unknown {
   return value;
 }
 
-// Riwayat (profile/{uid}/history/{id}) diberi synced_at = jam server Firestore saat data
-// diterima, untuk mengukur jeda sinkronisasi. Bagian dari tulisan yang sama (gratis).
+// synced_at = jam server, untuk mengukur jeda sinkronisasi
 const isHistory = (path: string[]) => path.length === 4 && path[2] === "history";
 const toWrite = (item: QueuedWrite) =>
   setWrite(item.path, item.data, item.merge, isHistory(item.path) ? ["synced_at"] : []);
 
-// Satu kali baca dari storage; pemanggil bersamaan memakai array yang sama
 function load(): Promise<QueuedWrite[]> {
   if (queue) return Promise.resolve(queue);
   loading ??= (async () => {
@@ -149,11 +130,10 @@ async function persist() {
   else stopRetry();
 }
 
-// Ditolak karena isi/izin dokumen itu sendiri (bukan karena jaringan)
 const isRejection = (status: number) => status === 400 || status === 403 || status === 404;
 
 function removeItems(items: QueuedWrite[], sent: QueuedWrite[], delivered = false) {
-  // item bisa sudah diganti versi lebih baru saat menunggu -> hapus hanya objek yang terkirim
+  // hapus hanya objek yang terkirim (bisa sudah diganti versi baru)
   for (const item of sent) {
     const idx = items.indexOf(item);
     if (idx >= 0) items.splice(idx, 1);
@@ -173,7 +153,6 @@ function describeFailure(result: { status: number; message: string }) {
   return `Firebase: ${result.message}`;
 }
 
-// Simpan di HP dulu (selesai = data aman walau app ditutup), lalu coba kirim.
 export async function enqueueWrite(
   path: string[],
   data: Record<string, unknown>,
@@ -190,7 +169,6 @@ export async function enqueueWrite(
   };
   const existing = items.findIndex((q) => q.id === id);
   if (existing >= 0) {
-    // merge: gabungkan field; set penuh: ganti
     const prev = items[existing];
     items[existing] =
       merge && prev.merge ? { ...item, data: { ...prev.data, ...item.data } } : item;
@@ -202,8 +180,7 @@ export async function enqueueWrite(
   void flushQueue();
 }
 
-// Kirim antrean milik akun yang sedang login ke Firestore. Mengembalikan jumlah dokumen
-// yang terkirim. manual = diminta pengguna (tombol sinkron / app dibuka): selalu dicoba.
+// Kirim antrean akun yang login. manual = diminta pengguna, selalu dicoba.
 export function flushQueue(manual = false): Promise<number> {
   if (!manual && !flushing && Date.now() < autoBlockedUntil) return Promise.resolve(0);
   flushing ??= (async () => {
@@ -223,9 +200,8 @@ export function flushQueue(manual = false): Promise<number> {
         return 0;
       }
 
-      const skipped = new Set<QueuedWrite>(); // ditolak pada putaran ini, dicoba lagi nanti
+      const skipped = new Set<QueuedWrite>();
       for (;;) {
-        // hanya data milik akun yang sedang login
         const chunk = items.filter((q) => !skipped.has(q) && isOwn(q, user.uid)).slice(0, CHUNK);
         if (chunk.length === 0) break;
 
@@ -242,7 +218,7 @@ export function flushQueue(manual = false): Promise<number> {
           break;
         }
 
-        // Satu dokumen bermasalah menggagalkan seluruh paket -> kirim satu per satu
+        // satu dokumen bermasalah menggagalkan paket: kirim satu per satu
         let stop = false;
         for (const item of chunk) {
           let single = await commitWrites([toWrite(item)], token);
@@ -294,9 +270,7 @@ export function flushQueue(manual = false): Promise<number> {
   return flushing;
 }
 
-// Dokumen lokal di bawah satu koleksi (mis. profile/uid/history): yang masih menunggu
-// sinkron + yang baru tersinkron pada sesi ini. Layar riwayat menampilkannya langsung
-// tanpa menunggu / membaca ulang Firestore.
+// dokumen lokal (menunggu + baru tersinkron) untuk layar riwayat
 export async function pendingDocs(collectionPath: string[]) {
   const prefix = collectionPath.join("/") + "/";
   const waiting = await load();
@@ -314,7 +288,6 @@ export async function pendingCount() {
   return ownCount();
 }
 
-// Dipanggil saat jumlah data yang belum tersinkron berubah
 export function subscribePending(listener: (pending: number) => void) {
   pendingListeners.add(listener);
   void pendingCount().then(listener);
@@ -323,7 +296,6 @@ export function subscribePending(listener: (pending: number) => void) {
   };
 }
 
-// Status lengkap (jumlah, sedang sinkron, error terakhir) untuk ditampilkan di layar
 export function subscribeSync(listener: (state: SyncState) => void) {
   stateListeners.add(listener);
   listener(state);
@@ -344,7 +316,7 @@ function stopRetry() {
   retryTimer = null;
 }
 
-// Panggil tiap ada akun yang login (root layout); cleanup dipanggil saat logout.
+// panggil saat login; cleanup saat logout
 export function startOfflineSync() {
   if (syncTimer) return () => {};
   syncTimer = setInterval(() => void flushQueue(), SYNC_INTERVAL_MS);
@@ -352,7 +324,6 @@ export function startOfflineSync() {
     if (next === "active") void flushQueue(true);
   });
   void load().then(() => {
-    // Akun bisa berganti tanpa app ditutup -> hitung ulang untuk akun yang sekarang login
     const n = ownCount();
     setState({ pending: n, lastError: null });
     if (n > 0) ensureRetry();

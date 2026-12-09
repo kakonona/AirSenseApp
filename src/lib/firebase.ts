@@ -5,7 +5,7 @@ import { getDatabase } from "firebase/database";
 import { getFirestore } from "firebase/firestore";
 import { Platform } from "react-native";
 
-// Salin dari Firebase Console → Project settings → Your apps → (Web app) → SDK setup
+// Firebase Console > Project settings > Web app
 const firebaseConfig = {
   apiKey: "AIzaSyA5EEph-u8mPhm_cEavTfD2_YPrxJp5iiU",
   authDomain: "airsense-cp2.firebaseapp.com",
@@ -22,8 +22,8 @@ export const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 function createAuth(): FirebaseAuth.Auth {
   if (Platform.OS === "web") return FirebaseAuth.getAuth(app);
 
-  // Native: simpan sesi login di AsyncStorage supaya tidak logout tiap app ditutup.
-  // Pakai `any` karena tipe getReactNativePersistence berbeda-beda antar versi firebase.
+  // Native: sesi login disimpan di AsyncStorage.
+  // any: tipe getReactNativePersistence beda antar versi firebase.
   const FA = FirebaseAuth as any;
   try {
     const persistence = FA.getReactNativePersistence
@@ -31,7 +31,7 @@ function createAuth(): FirebaseAuth.Auth {
       : FA.reactNativeLocalPersistence;
     return FA.initializeAuth(app, { persistence });
   } catch {
-    // Hot reload: auth sudah pernah diinisialisasi
+    // hot reload: auth sudah diinisialisasi
     return FirebaseAuth.getAuth(app);
   }
 }

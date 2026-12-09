@@ -65,9 +65,6 @@ function aqiColor(v: number) {
   return "#E0948C";
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// UI
-// ─────────────────────────────────────────────────────────────────────────────
 function PeriodSelector({
   period,
   onSelect,
@@ -436,9 +433,7 @@ function DateDropdown({
   );
 }
 
-// Indikator halaman: paling banyak MAX_DOTS titik supaya tidak mendorong tombol panah keluar
-// layar saat datanya banyak. Titik di ujung mengecil & memudar bila masih ada halaman di
-// baliknya; angka "3 / 12" menunjukkan posisi pastinya.
+// maksimal MAX_DOTS titik; posisi pastinya ditunjukkan angka "3 / 12"
 const MAX_DOTS = 5;
 
 function PageDot({ active, edge }: { active: boolean; edge: boolean }) {
@@ -488,7 +483,7 @@ function PageDots({ pages, active }: { pages: number; active: number }) {
   );
 }
 
-// ── Popup detail bar AQI (untuk pengujian sinkronisasi) ──────────────────────
+// popup detail bar AQI
 const DAY_NAMES = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
 const MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
 const p2 = (n: number) => String(n).padStart(2, "0");
@@ -621,7 +616,7 @@ function AqiBars({ series, page }: { series: Series; page: number }) {
   const { labels, values, details } = series;
   const lastStart = Math.max(0, values.length - page);
   const [start, setStart] = React.useState(lastStart);
-  const [sel, setSel] = React.useState<number | null>(null); // indeks global bar yang dipilih
+  const [sel, setSel] = React.useState<number | null>(null);
   const [rowW, setRowW] = React.useState(0);
   const pages = Math.max(1, Math.ceil(values.length / page));
   const activePage = pages - 1 - Math.ceil((lastStart - start) / page);
@@ -947,9 +942,6 @@ function EmptyHistory() {
   );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// SCREEN
-// ─────────────────────────────────────────────────────────────────────────────
 function NotEnough() {
   return (
     <Text style={{ textAlign: "center", color: "#6b7280", fontSize: 12, paddingVertical: 24 }}>
@@ -978,7 +970,7 @@ export default function HistoryScreen() {
   const [tick, setTick] = React.useState(0);
   const loadedOnce = React.useRef(false);
 
-  // Muat ulang saat layar dibuka & setiap ada data baru / selesai sinkron
+  // muat ulang saat layar dibuka dan setiap ada data baru
   useFocusEffect(
     React.useCallback(() => {
       setTick((t) => t + 1);
@@ -1026,7 +1018,7 @@ export default function HistoryScreen() {
     };
   }, [user?.uid, period, current.key, tick]);
 
-  // kosong hanya bila tidak ada satu pun data; tiap chart menangani kekurangan datanya sendiri
+  // kosong hanya bila tidak ada data sama sekali
   const empty =
     !data ||
     (data.aqi.values.length === 0 &&

@@ -1,3 +1,9 @@
+import {
+  ANOMALY_LABEL,
+  MISSING_LABEL,
+  checkSensor,
+  validOrNull,
+} from "@/lib/sensor-validity";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Animated,
@@ -15,18 +21,38 @@ interface MetricCardProps {
   heartRate?: number;
   onPressSpo2?: () => void;
   onPressHr?: () => void;
+  // belum ada data hari ini
+  empty?: boolean;
+  spo2Anomaly?: boolean;
+  bpmAnomaly?: boolean;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// COLOR HELPERS
-// ─────────────────────────────────────────────────────────────────────────────
-// Pastel/bright palette — keeps urgency gradient but stays soft, not muddy
+const ANOMALY_TEXT = "#B45309";
+const EMPTY_LABEL = "Belum ada data hari ini";
+const EMPTY_TEXT = "#6B7280";
+const emptyTextColor = (label?: string) =>
+  label === ANOMALY_LABEL ? ANOMALY_TEXT : EMPTY_TEXT;
+
+function emptyReason(
+  key: "SpO2" | "BPM",
+  value: number | undefined,
+  noData: boolean,
+  flagged: boolean,
+): string | undefined {
+  if (noData) return EMPTY_LABEL;
+  if (flagged) return ANOMALY_LABEL;
+  if (value === undefined) return undefined; // mode simulasi
+  const { state } = checkSensor(key, value);
+  if (state === "valid") return undefined;
+  return state === "anomaly" ? ANOMALY_LABEL : MISSING_LABEL;
+}
+
 const SPO2_COLOR_STOPS = [
-  { v: 80, r: 255, g: 138, b: 148 }, // pastel red (critical)
-  { v: 84, r: 255, g: 154, b: 139 }, // pastel coral
-  { v: 89, r: 255, g: 196, b: 130 }, // pastel orange
-  { v: 94, r: 190, g: 224, b: 150 }, // pastel lime
-  { v: 100, r: 142, g: 222, b: 189 }, // pastel mint green
+  { v: 80, r: 255, g: 138, b: 148 },
+  { v: 84, r: 255, g: 154, b: 139 },
+  { v: 89, r: 255, g: 196, b: 130 },
+  { v: 94, r: 190, g: 224, b: 150 },
+  { v: 100, r: 142, g: 222, b: 189 },
 ];
 function lerpSpo2Color(spo2: number) {
   const clamped = Math.min(100, Math.max(80, spo2));
@@ -64,9 +90,6 @@ function getHrLabel(v: number) {
   return "Takikardi";
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// SHARED: outer white card shell (icon bubble + title + inner colored container)
-// ─────────────────────────────────────────────────────────────────────────────
 function CardShell({
   icon,
   title,
@@ -96,7 +119,6 @@ function CardShell({
         shadowOffset: { width: 0, height: 2 },
       }}
     >
-      {/* header: icon bubble + title */}
       <View
         style={{
           flexDirection: "row",
@@ -123,7 +145,6 @@ function CardShell({
         </Text>
       </View>
 
-      {/* inner colored container */}
       <View
         style={{
           height,
@@ -137,20 +158,22 @@ function CardShell({
   );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// LIQUID CARD (inner content only — the colored water container)
-// ─────────────────────────────────────────────────────────────────────────────
 const WATER_TOP_RATIO = 0.12;
 const LiquidCard = React.memo(
   ({
-    spo2,
+    spo2: spo2Raw,
     cardW,
     cardH,
+    emptyLabel,
   }: {
     spo2: number;
     cardW: number;
     cardH: number;
+    emptyLabel?: string;
   }) => {
+    const empty = emptyLabel !== undefined;
+    // kosong: air turun ke dasar
+    const spo2 = empty ? 80 : spo2Raw;
     const fillAnim = useRef(new Animated.Value(spo2)).current;
     const waveOffset = useRef(new Animated.Value(0)).current;
     const colorAnim = useRef(new Animated.Value((spo2 - 80) / 20)).current;
@@ -259,7 +282,7 @@ const LiquidCard = React.memo(
         style={{
           width: cardW,
           height: cardH,
-          backgroundColor: bgColor,
+          backgroundColor: empty ? "#F3F4F6" : bgColor,
         }}
       >
         <Svg
@@ -275,7 +298,7 @@ const LiquidCard = React.memo(
               waveH * 1.5,
               waveX - cardW * 0.4,
             )}
-            fill={midColor}
+            fill={empty ? "#E5E7EB" : midColor}
             fillOpacity={0.45}
           />
         </Svg>
@@ -286,7 +309,7 @@ const LiquidCard = React.memo(
         >
           <Path
             d={buildWavePath(totalW, cardH, fillY, waveH, waveX)}
-            fill={deepColor}
+            fill={empty ? "#D1D5DB" : deepColor}
             fillOpacity={0.85}
           />
         </Svg>
@@ -300,7 +323,7 @@ const LiquidCard = React.memo(
                 lineHeight: 38,
               }}
             >
-              {spo2}
+              {empty ? "—" : spo2}
             </Text>
             <Text
               style={{
@@ -319,11 +342,11 @@ const LiquidCard = React.memo(
             style={{
               fontSize: 11,
               fontWeight: "600",
-              color: textColor,
+              color: empty ? emptyTextColor(emptyLabel) : textColor,
               marginTop: 2,
             }}
           >
-            {getSpo2Label(spo2)}
+            {empty ? emptyLabel : getSpo2Label(spo2)}
           </Text>
         </View>
       </View>
@@ -331,9 +354,6 @@ const LiquidCard = React.memo(
   },
 );
 
-// ─────────────────────────────────────────────────────────────────────────────
-// BPM TREND CHART — line chart of per-minute readings, fills full card height
-// ─────────────────────────────────────────────────────────────────────────────
 const MAX_TREND_POINTS = 12; // last 12 minutes
 
 function bpmToY(bpm: number, height: number, minBpm: number, maxBpm: number) {
@@ -409,9 +429,7 @@ const BpmTrendChart = React.memo(
   },
 );
 
-// ─────────────────────────────────────────────────────────────────────────────
-// HEARTBEAT CHART — EKG scrolling animasi, update tiap 1 detik
-// ─────────────────────────────────────────────────────────────────────────────
+// EKG ilustrasi dari nilai BPM, bukan sinyal EKG asli
 const EKG_H = 52;
 const EKG_BASELINE = EKG_H * 0.6;
 const MAX_POINTS = 200;
@@ -496,9 +514,6 @@ const HeartbeatChart = React.memo(
   },
 );
 
-// ─────────────────────────────────────────────────────────────────────────────
-// EKG SPARKLINE (HeartSparkline) — tetap sama seperti aslinya
-// ─────────────────────────────────────────────────────────────────────────────
 const EKG_MID = EKG_H * 0.58;
 const MAX_PULSES = 10;
 
@@ -671,33 +686,34 @@ const HeartSparkline = React.memo(
   },
 );
 
-// ─────────────────────────────────────────────────────────────────────────────
-// HEART RATE INNER CONTAINER
-// ─────────────────────────────────────────────────────────────────────────────
+const EMPTY_HISTORY: number[] = [];
 const HeartRateInner = React.memo(
   ({
     heartRateDisplay,
     innerW,
     innerH,
-    bpmHistory,
+    bpmHistory: historyRaw,
+    emptyLabel,
   }: {
     heartRateDisplay: number;
     innerW: number;
     innerH: number;
     bpmHistory: number[];
+    emptyLabel?: string;
   }) => {
+    const empty = emptyLabel !== undefined;
+    const bpmHistory = empty ? EMPTY_HISTORY : historyRaw;
+    const bg = empty ? "#F3F4F6" : "#fff1f2";
     return (
       <View
         style={{
           width: innerW,
           height: innerH,
-          backgroundColor: "#fff1f2",
+          backgroundColor: bg,
         }}
       >
-        {/* layer 1: trend chart, background, full height */}
         <BpmTrendChart width={innerW} height={innerH} history={bpmHistory} />
 
-        {/* layer 2: soft frosted overlay to separate chart from info */}
         <View
           pointerEvents="none"
           style={{
@@ -706,7 +722,7 @@ const HeartRateInner = React.memo(
             right: 0,
             bottom: 0,
             height: innerH * 0.42,
-            backgroundColor: "#fff1f2",
+            backgroundColor: bg,
             opacity: 0.75,
           }}
         />
@@ -718,12 +734,11 @@ const HeartRateInner = React.memo(
             right: 0,
             bottom: innerH * 0.42 - 1,
             height: 16,
-            backgroundColor: "#fff1f2",
+            backgroundColor: bg,
             opacity: 0.35,
           }}
         />
 
-        {/* layer 3: info on top */}
         <View
           style={{
             position: "absolute",
@@ -742,7 +757,7 @@ const HeartRateInner = React.memo(
                 lineHeight: 38,
               }}
             >
-              {heartRateDisplay}
+              {empty ? "—" : heartRateDisplay}
             </Text>
             <Text
               style={{
@@ -761,11 +776,11 @@ const HeartRateInner = React.memo(
             style={{
               fontSize: 11,
               fontWeight: "600",
-              color: "#dc2626",
+              color: empty ? emptyTextColor(emptyLabel) : "#dc2626",
               marginTop: 2,
             }}
           >
-            {getHrLabel(heartRateDisplay)}
+            {empty ? emptyLabel : getHrLabel(heartRateDisplay)}
           </Text>
         </View>
       </View>
@@ -773,9 +788,7 @@ const HeartRateInner = React.memo(
   },
 );
 
-// ─────────────────────────────────────────────────────────────────────────────
-// SIMULATED DATA
-// ─────────────────────────────────────────────────────────────────────────────
+// nilai acak bila SpO2/BPM tidak diberikan (pratinjau)
 function useSimulatedData(externalSpo2?: number, externalBpm?: number) {
   const [spo2Display, setSpo2Display] = useState(97);
   const [heartRateDisplay, setHeartRateDisplay] = useState(72);
@@ -792,7 +805,6 @@ function useSimulatedData(externalSpo2?: number, externalBpm?: number) {
     return () => clearInterval(t);
   }, [externalSpo2]);
 
-  // reading dilakukan tiap 20 detik
   useEffect(() => {
     if (externalBpm !== undefined) return;
     const readTimer = setInterval(() => {
@@ -808,7 +820,6 @@ function useSimulatedData(externalSpo2?: number, externalBpm?: number) {
     return () => clearInterval(readTimer);
   }, [externalBpm]);
 
-  // chart di-update tiap 1 menit, pakai pembacaan terakhir
   useEffect(() => {
     if (externalBpm !== undefined) return;
     const chartTimer = setInterval(() => {
@@ -828,11 +839,17 @@ function useSimulatedData(externalSpo2?: number, externalBpm?: number) {
   };
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// MAIN
-// ─────────────────────────────────────────────────────────────────────────────
 export const MetricCard = React.memo(
-  ({ spo2, heartRate }: MetricCardProps) => {
+  ({
+    spo2,
+    heartRate,
+    bpmHistory: externalHistory,
+    empty = false,
+    spo2Anomaly = false,
+    bpmAnomaly = false,
+  }: MetricCardProps) => {
+    const spo2Empty = emptyReason("SpO2", spo2, empty, spo2Anomaly);
+    const bpmEmpty = emptyReason("BPM", heartRate, empty, bpmAnomaly);
     const { width: screenW } = useWindowDimensions();
     const cardW = screenW - 32;
     const GAP = 10;
@@ -842,12 +859,11 @@ export const MetricCard = React.memo(
     );
     const outerW = Math.floor((cardW - GAP) / 2);
     const INNER_H = 150;
-    const innerContentW = outerW - 16; // minus shell padding (8 left + 8 right)
+    const innerContentW = outerW - 16;
 
     return (
       <View style={{ paddingHorizontal: 16 }}>
         <View style={{ flexDirection: "row", gap: GAP }}>
-          {/* ── Card Detak Jantung ── */}
           <CardShell
             icon={<Text style={{ fontSize: 14 }}>❤️</Text>}
             title="Detak Jantung"
@@ -859,11 +875,14 @@ export const MetricCard = React.memo(
               heartRateDisplay={heartRateDisplay}
               innerW={innerContentW}
               innerH={INNER_H}
-              bpmHistory={bpmHistory}
+              bpmHistory={
+                externalHistory?.filter((v) => validOrNull("BPM", v) !== null) ??
+                bpmHistory
+              }
+              emptyLabel={bpmEmpty}
             />
           </CardShell>
 
-          {/* ── Card SpO2 ── */}
           <CardShell
             icon={<Text style={{ fontSize: 14 }}>❤️</Text>}
             title="SPO2"
@@ -875,6 +894,7 @@ export const MetricCard = React.memo(
               spo2={spo2Display}
               cardW={innerContentW}
               cardH={INNER_H}
+              emptyLabel={spo2Empty}
             />
           </CardShell>
         </View>

@@ -34,8 +34,7 @@ const AuthContext = React.createContext<AuthContextValue | null>(null);
 
 const USERNAME_RE = /^[a-z0-9_.]{3,20}$/;
 
-// Firebase Auth hanya mengenal email. Kalau yang diketik username,
-// cari emailnya di koleksi `usernames/{username}`.
+// Firebase Auth hanya mengenal email: username dicari di usernames/{username}.
 async function emailFromIdentifier(identifier: string): Promise<string> {
   const value = identifier.trim();
   if (value.includes("@")) return value;
@@ -98,7 +97,7 @@ export function authErrorMessage(e: unknown): string {
 async function createDeviceNode(uid: string) {
   await set(dbRef(rtdb, `device/${uid}`), {
     status: "offline",
-    threshold_status: "normal",
+    threshold_status: "unknown",
     aqi: 0,
     pm25: 0,
     co: 0,
@@ -152,8 +151,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const cred = await createUserWithEmailAndPassword(auth, mail, password);
         try {
           await updateProfile(cred.user, { displayName: name });
-          // Sesuai struktur data: profile/{uid} = { name, email }
-          // Lewat REST (bukan setDoc SDK): lihat firestore-rest.ts
+          // lewat REST, lihat firestore-rest.ts
           await writeNow(setWrite(["profile", cred.user.uid], { name, email: mail }));
           await writeNow(
             setWrite(["usernames", key], { uid: cred.user.uid, email: mail }),
