@@ -1,9 +1,5 @@
 # AirSense
 
-<p align="center">
-  <img src="assets/images/ENTRY%20APP.png" alt="AirSense illustration: a motorcycle rider in the city" width="260" />
-</p>
-
 A wearable air quality and vital-sign monitor for motorcycle riders, with a companion Android app.
 
 The wearable measures CO, PM2.5/PM10, heart rate and SpO2, then sends each measurement to the phone over Bluetooth Low Energy. The app shows the latest readings, keeps a history, and alerts the rider and their emergency contacts when a value crosses a safety threshold.
